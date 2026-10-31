@@ -47,6 +47,8 @@ After changing extension code, run `npm.cmd run build`, reload the extension, an
 4. Click **Download** and keep the originating page open. You can close the popup and reopen it to check progress or cancel.
 5. Wait for **Saved by Chrome**, then find the MP4 in Chrome's downloads. Use **Retry** after a failed attempt, or **Download again** for another copy.
 
+Refreshing or navigating the page clears its earlier failed/interrupted downloads once cleanup finishes. Saved history and other tabs are preserved. Downloads still active in Chrome retain their save state.
+
 Rescan checks current media elements and resource history and retries failed manifest probes. It does not start playback or force fresh network requests.
 
 ## 🎞️ Supported media

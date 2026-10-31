@@ -14,7 +14,7 @@ await build({ entryPoints: { offscreen: 'src/downloads/offscreen.ts', 'download-
 await mkdir('dist/licenses', { recursive: true });
 await mkdir('dist/icons', { recursive: true });
 await mkdir('dist/fonts', { recursive: true });
-for (const [src, dest] of [['src/downloads/offscreen.html', 'dist/offscreen.html'], ['THIRD_PARTY_NOTICES.md', 'dist/THIRD_PARTY_NOTICES.md'], ['licenses/mediabunny-MPL-2.0.txt', 'dist/licenses/mediabunny-MPL-2.0.txt']]) await copyFile(src, dest);
+for (const [src, dest] of [['src/downloads/offscreen.html', 'dist/offscreen.html'], ['licenses/THIRD_PARTY_NOTICES.md', 'dist/THIRD_PARTY_NOTICES.md'], ['licenses/mediabunny-MPL-2.0.txt', 'dist/licenses/mediabunny-MPL-2.0.txt']]) await copyFile(src, dest);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 if (hash(await readFile('node_modules/mediabunny/LICENSE')) !== hash(await readFile('dist/licenses/mediabunny-MPL-2.0.txt'))) throw new Error('Mediabunny license mismatch');
 if (!(await readFile('dist/THIRD_PARTY_NOTICES.md', 'utf8')).includes('1.62.1')) throw new Error('Missing pinned Mediabunny source notice');

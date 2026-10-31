@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import type { MediaItem, TabState } from '../src/core/model.ts';
-import type { DownloadJob } from '../src/downloads/model.ts';
+import type { DownloadJob, DownloadStartRequest } from '../src/downloads/model.ts';
 import { renderSnapshot } from '../src/popup/view.ts';
 
 function item(url: string, more: Partial<MediaItem> = {}): MediaItem {
@@ -482,4 +482,21 @@ test('persisted acknowledgement cannot infer settlement from missing job metadat
   }
   options.jobs = [older, { ...acknowledged, phase: 'complete' }]; refresh();
   assert.equal(button().disabled, false, 'only the acknowledged safe job releases this intent');
+});
+
+test('a refreshed page starts with no failed rows and a fresh intent after previous failures are cleared',async()=>{
+ const {source,tab,intentStorage,record}=repeatSource();const {target}=render([source]);
+ const requests: DownloadStartRequest[]=[];
+ const options={jobs:[] as DownloadJob[],intentStorage,start:async(request:DownloadStartRequest)=>{
+  requests.push(request);const accepted=record(request.requestId,'queued');options.jobs=[accepted];return {ok:true as const,job:accepted};
+ }};
+ const refresh=()=>renderSnapshot(target,{tab,revision:tab.epoch},()=>{},options);
+ refresh();target.querySelector<HTMLButtonElement>('.download-start')!.click();await new Promise(r=>setImmediate(r));
+ const oldId=requests[0]!.requestId;options.jobs[0]!.phase='failed';refresh();
+ assert.equal(target.querySelectorAll('.download-job').length,1);
+ tab.epoch=2;tab.documents={0:'doc-b'};source.documentIds=['doc-b'];options.jobs=[];refresh();
+ assert.equal(target.querySelectorAll('.download-job').length,0);
+ const button=target.querySelector<HTMLButtonElement>('.download-start')!;assert.equal(button.disabled,false);
+ button.click();await new Promise(r=>setImmediate(r));
+ assert.equal(requests.length,2);assert.notEqual(requests[1]!.requestId,oldId);assert.equal(requests[1]!.epoch,2);
 });

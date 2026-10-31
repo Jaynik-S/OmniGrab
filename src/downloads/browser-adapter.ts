@@ -34,7 +34,12 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
    return current() && frame?.documentId===selection.documentId && frame.documentLifecycle==='active';
   }catch{return false;}
  }
- return {host,validate,select:async(request: Parameters<typeof selectDownload>[1])=>selectDownload(await readDetection(),request),
+ return {host,validate,
+  async currentEpoch(tabId: number) {
+   const tab=(await readDetection()).tabs[tabId];
+   return tab?.documentId ? tab.epoch : undefined;
+  },
+  select:async(request: Parameters<typeof selectDownload>[1])=>selectDownload(await readDetection(),request),
   async attach(attachment: DownloadAttachment) {
    const s=attachment.selection;const receipt=await chrome.tabs.sendMessage(s.tabId,attachment,{frameId:s.frameId,documentId:s.documentId});if(!receipt?.ok)throw Error('download-attach-rejected');
   },
@@ -44,8 +49,9 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
     const receipt=await chrome.tabs.sendMessage(a.tabId,{type:'download-detach',jobId:a.jobId,capability:a.capability},{frameId:a.frameId,documentId:a.documentId});
     if(receipt?.ok&&receipt.settled===true&&receipt.jobId===a.jobId&&receipt.capability===a.capability)return true;
    }catch{/* A failed message alone is not proof of document teardown. */}
-   // A missing current frame is not destruction proof (BFCache may retain it).
-   // Only a successful full tab inventory proving the original tab closed can release quarantine.
+   // Look up the exact old document, including BFCache, rather than its now-reused frame.
+   try {if(!await chrome.webNavigation.getFrame({documentId:a.documentId}))return true;}catch{/* Lookup failure is not teardown proof. */}
+   // A retained/cached document still needs a detach receipt or positive closed-tab proof.
    try {return !(await chrome.tabs.query({})).some(tab=>tab.id===a.tabId);}catch{return false;}
   },
   browser:{

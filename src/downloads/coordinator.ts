@@ -8,6 +8,7 @@ export interface BrowserTransfer { id: number; url: string; state: 'in_progress'
 export interface CoordinatorDependencies {
  store: DownloadStore; select(request: DownloadStartRequest): Promise<DownloadSelection>;
  validate(selection: DownloadSelection): Promise<boolean>; host: DownloadHost;
+ currentEpoch?(tabId: number): Promise<number | undefined>;
  attach(attachment: DownloadAttachment): Promise<void>; detach(job: DownloadJob): Promise<boolean>;
  browser: { save(job: DownloadJob): Promise<number>; search(job: DownloadJob): Promise<BrowserTransfer[]>; cancel(id: number): Promise<void> };
  uuid?: () => string; capability?: () => string; now?: () => number;
@@ -101,7 +102,20 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   try {const attachment=await d.host.prepare(job);await d.attach(attachment);await d.host.run(job.id);}
   catch {await finish(job,'failed','download-host-start-failed');}
  }
- const reconcile = () => serial(async()=>{try {await reconcileInner();return {ok:true as const,jobs:(await d.store.read()).jobs};}catch {return {ok:false as const,error:{code:'download-reconcile-failed',message:'Download reconciliation failed'},jobs:(await d.store.read()).jobs};}});
+ async function clearOldFailures() {
+  if(!d.currentEpoch)return;
+  const failures=(await d.store.read()).jobs.filter(job=>(job.phase==='failed'||job.phase==='interrupted') &&
+   !job.attachment && !job.tempFile && job.failure?.code!=='download-save-uncertain' &&
+   (!job.saveIntent || job.browserDownloadId!==undefined));
+  if(!failures.length)return;
+  const epochs=new Map(await Promise.all([...new Set(failures.map(job=>job.selection.tabId))].map(async tabId=>
+   [tabId,await d.currentEpoch!(tabId)] as const)));
+  const removed=new Set(failures.filter(job=>epochs.get(job.selection.tabId)!==undefined &&
+   epochs.get(job.selection.tabId)!==job.selection.epoch).map(job=>job.id));
+  // Unsettled records retain cleanup authority; only durably settled failures can disappear.
+  if(removed.size)await d.store.dispatch(state=>({...state,jobs:state.jobs.filter(job=>!removed.has(job.id))}));
+ }
+ const reconcile = () => serial(async()=>{try {await reconcileInner();await clearOldFailures();return {ok:true as const,jobs:(await d.store.read()).jobs};}catch {return {ok:false as const,error:{code:'download-reconcile-failed',message:'Download reconciliation failed'},jobs:(await d.store.read()).jobs};}});
  const kick = () => {void reconcile();};
  async function start(request: DownloadStartRequest): Promise<JobOutcome> {
   const outcome=await serial(async(): Promise<JobOutcome>=>{

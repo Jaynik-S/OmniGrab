@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Snapshot, TabState } from '../src/core/model.ts';
+import type { DownloadState } from '../src/downloads/model.ts';
 
 type Listener = (...args: any[]) => unknown;
 function event() {
@@ -15,7 +16,7 @@ function deferred<T>() {
 const settle = () => new Promise<void>(resolve => setImmediate(resolve));
 let instance = 0;
 
-async function background() {
+async function background(downloadState?: DownloadState) {
   let saved: Snapshot | undefined;
   const frames = new Map<string, { documentId: string }>();
   let getFrame = async ({ tabId, frameId }: { tabId: number; frameId: number }) => frames.get(`${tabId}:${frameId}`);
@@ -29,7 +30,7 @@ async function background() {
   const onRemoved = event();
   const chromeMock = {
     storage: { session: { get: async () => ({ detectionState: saved }), set: async (value: { detectionState: Snapshot }) => save(value.detectionState) },
-      local: { get: async () => ({}), set: async () => {} } },
+      local: { get: async () => ({downloadState}), set: async (value: {downloadState: DownloadState}) => {downloadState=structuredClone(value.downloadState);} } },
     downloads: { onChanged: event() },
     offscreen: { Reason: { WORKERS: 'WORKERS', BLOBS: 'BLOBS' }, createDocument: async () => {} },
     webNavigation: navigation,
@@ -64,6 +65,7 @@ async function background() {
       responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }] });
   }
   return { navigation, network, frames, onRemoved, commit, observe, request, respond, snapshot, message,
+    downloads: () => structuredClone(downloadState),
     setGetFrame: (next: typeof getFrame) => { getFrame = next; },
     setSave: (next: typeof save) => { save = next; } };
 }
@@ -289,4 +291,22 @@ test('download validator fences a navigation beginning while the exact frame loo
   bg.navigation.onBeforeNavigate.fire({ tabId: 1, frameId: 0, url: 'https://page.test/new/', timeStamp: 2 });
   pending.resolve({ documentId: 'top-old', documentLifecycle: 'active' });
   assert.deepEqual(await result, { ok: true, valid: false });
+});
+
+test('a committed top-level refresh clears persisted old failures without clearing other tabs or same-document history',async()=>{
+ const failed={version:1 as const,id:'old-failure',requestId:'old-request',phase:'failed' as const,createdAt:1,updatedAt:1,
+  selection:{tabId:1,epoch:1,mediaId:'source',instance:0,pageUrl:'https://page.test/old/',frameId:0,documentId:'top-old',
+   sourceUrl:'https://cdn.test/master.m3u8',videoUrl:'https://cdn.test/video.m3u8',filename:'video.mp4',output:'mp4' as const},
+  progress:{phase:'processing' as const,inputBytes:0,outputBytes:0}};
+ const other={...structuredClone(failed),id:'other-failure',requestId:'other-request',selection:{...failed.selection,tabId:2}};
+ const bg=await background({version:1,jobs:[failed,other]});bg.commit();await bg.snapshot();
+ bg.commit('child-new',2);await bg.snapshot();
+ assert.deepEqual(bg.downloads()!.jobs.map(j=>j.id),['old-failure','other-failure']);
+ bg.navigation.onHistoryStateUpdated.fire({tabId:1,frameId:0,documentId:'top-old',url:'https://page.test/old/?part=2'});
+ await bg.snapshot();assert.equal(bg.downloads()!.jobs.length,2);
+ bg.navigation.onBeforeNavigate.fire({tabId:1,frameId:0,url:'https://page.test/old/?part=2',timeStamp:2});
+ await bg.snapshot();assert.equal(bg.downloads()!.jobs.length,2,'an uncommitted navigation alone does not discard failures');
+ bg.commit('top-new');
+ for(let i=0;i<20&&bg.downloads()!.jobs.length===2;i++)await settle();
+ assert.deepEqual(bg.downloads()!.jobs.map(j=>j.id),['other-failure']);
 });

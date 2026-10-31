@@ -58,7 +58,10 @@ chrome.webNavigation.onCommitted.addListener(details => {
   void store.dispatch(s => {
     if (details.frameId === 0 && (!committed.pending || !s.tabs[details.tabId])) s = navigate(s, details.tabId, details.url, Date.now());
     return bindDocument(s, details.tabId, details.frameId, details.documentId, details.url);
-  }).then(() => probes.recover()).catch(report);
+  }).then(async () => {
+    if (details.frameId === 0) await downloads.reconcile();
+    await probes.recover();
+  }).catch(report);
 });
 chrome.webNavigation.onHistoryStateUpdated.addListener(details => {
   if (details.frameId !== 0) return;

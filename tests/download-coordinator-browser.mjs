@@ -11,6 +11,7 @@ import { fixtures,scratch } from './download-fixtures.ts';
 const fixRound1=process.argv.includes('--fix-round1');
 const storageAudit=process.argv.includes('--storage-audit');
 const mediaFailures=process.argv.includes('--media-failures');
+const refreshFailures=process.argv.includes('--refresh-failures');
 const initialRange=`bytes=0-${4*1024*1024-1}`;
 const selectedPaths=new Set(['/mux720/init.mp4','/mux720/part0.m4s','/mux720/part1.m4s','/mux720/part2.m4s']);
 const output=path.resolve('.cache/download-coordinator',`native-${Date.now()}-${process.pid}`);await mkdir(output,{recursive:true});
@@ -64,8 +65,8 @@ try{
  const tabId=await popup.evaluate(async url=>(await chrome.tabs.query({})).find(t=>t.url===url).id,page.url());
  const openPopup=async()=>{const wake=await context.newPage();await wake.goto('chrome-extension://'+id+'/popup/index.html');await wake.close();const boot=await connectTarget(port,worker.url());await boot.evaluate(()=>chrome.action.openPopup());boot.close();popup=await connectTarget(port,'chrome-extension://'+id+'/popup/index.html');};
  const call=async message=>{for(;;){if(popup.closed)await openPopup();try{return await popup.evaluate(m=>chrome.runtime.sendMessage(m),message);}catch(error){if(!/DevTools command timeout|DevTools target closed/.test(String(error)))throw error;(report.observationTimeouts??=[]).push({at:Date.now(),type:message.type,error:String(error)});await writeFile(path.join(output,'evidence.json'),JSON.stringify(report,null,2));popup.close();await openPopup();}}};
- const detected=await until(()=>call({type:'snapshot',tabId}),r=>Object.values(r.tab?.media??{}).some(m=>m.type==='hls'&&m.status==='confirmed'),'actual detector confirmed');
- const media=Object.values(detected.tab.media).find(m=>m.url===origin+'/master.m3u8'&&m.status==='confirmed');assert.ok(media,JSON.stringify(detected));
+ let detected=await until(()=>call({type:'snapshot',tabId}),r=>Object.values(r.tab?.media??{}).some(m=>m.type==='hls'&&m.status==='confirmed'),'actual detector confirmed');
+ let media=Object.values(detected.tab.media).find(m=>m.url===origin+'/master.m3u8'&&m.status==='confirmed');assert.ok(media,JSON.stringify(detected));
  const start=async(requestId)=>{const r=await call({type:'download-start',request:{requestId,tabId,epoch:detected.tab.epoch,mediaId:media.id,instance:media.instance??0,filename:requestId+'.mp4'}});assert.equal(r.ok,true,JSON.stringify(r));return r.job;};
  const snapshot=()=>call({type:'download-snapshot'});
  const done=async id=>until(snapshot,r=>r.jobs?.find(j=>j.id===id&&['complete','failed','interrupted','canceled'].includes(j.phase)),'terminal job',60000);
@@ -81,7 +82,51 @@ try{
  const files=()=>host.evaluate(async()=>{const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('media-downloads-v1');const names=[];for await(const [name]of dir.entries())names.push(name);return names;});
  assert.deepEqual(await files(),[]);
  const versions=new Map();cdp.on('ServiceWorker.workerVersionUpdated',e=>{for(const v of e.versions)versions.set(v.versionId,v);});await cdp.send('ServiceWorker.enable');
- if(mediaFailures) {
+ if(refreshFailures) {
+  mediaFailure='expired';const failedIds=[];
+  for(let n=1;n<=2;n++) {
+   const job=await start('native-refresh-failure-'+n);const state=await done(job.id);
+   const failed=state.jobs.find(j=>j.id===job.id);assert.equal(failed.phase,'failed');assert.equal(failed.attachment,undefined);
+   failedIds.push(job.id);
+  }
+  const before=await snapshot();assert.equal(before.jobs.filter(j=>failedIds.includes(j.id)).length,2);
+  mediaFailure=undefined;slow=true;pageOnly=true;
+  const inFlight=await start('native-refresh-inflight');
+  await until(hostState,s=>s.status?.jobId===inFlight.id&&s.status.phase==='processing'&&s.metrics.active>0,'page transport active before reload');
+  const oldEpoch=detected.tab.epoch;const oldDocumentId=inFlight.selection.documentId;
+  await page.reload();
+  detected=await until(()=>call({type:'snapshot',tabId}),r=>r.tab?.epoch!==oldEpoch&&Object.values(r.tab?.media??{}).some(m=>m.url===origin+'/master.m3u8'&&m.status==='confirmed'),'new page generation and source');
+  media=Object.values(detected.tab.media).find(m=>m.url===origin+'/master.m3u8'&&m.status==='confirmed');
+  const cleared=await until(snapshot,r=>![...failedIds,inFlight.id].some(id=>r.jobs.some(j=>j.id===id)),'reload clears old failures and in-flight teardown');
+  assert.ok(cleared.jobs.some(j=>j.id===first.id&&j.phase==='complete'),'completed history survives reload');
+  assert.deepEqual(await files(),[]);assert.equal((await hostState()).status,undefined);
+  const exactDocument=await popup.evaluate(async documentId=>chrome.webNavigation.getFrame({documentId}),oldDocumentId);
+  assert.equal(exactDocument,null,'reloaded original document has been destroyed');
+  report.cases.push({id:'actual-reload-clears-failures-and-settles-old-physical-attachment',before:before.jobs,oldEpoch,newEpoch:detected.tab.epoch,inFlight,after:cleared.jobs,exactDocument,files:await files()});
+  slow=false;pageOnly=false;
+  const version=await until(async()=>[...versions.values()].find(v=>v.scriptURL===worker.url()&&v.runningStatus==='running'),Boolean,'running worker before reset persistence check');
+  await cdp.send('ServiceWorker.stopWorker',{versionId:version.versionId});
+  await until(async()=>versions.get(version.versionId),v=>v?.runningStatus==='stopped','worker stopped after reset');
+  const restored=await snapshot();assert.deepEqual(restored.jobs.map(j=>j.id),[first.id]);
+  await until(()=>popup.evaluate(()=>{const button=document.querySelector('.download-start');return button&&!button.disabled;}),Boolean,'enabled fresh Download button');
+  const rect=await popup.evaluate(()=>{
+   const input=document.querySelector('input[aria-label="MP4 filename"]');input.value='native-after-refresh.mp4';input.dispatchEvent(new Event('input',{bubbles:true}));
+   const box=document.querySelector('.download-start').getBoundingClientRect();return {x:box.x+box.width/2,y:box.y+box.height/2};
+  });
+  await popup.send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...rect});
+  await popup.send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...rect});
+  const final=await until(snapshot,r=>r.jobs.some(j=>j.selection.filename==='native-after-refresh.mp4'&&j.phase==='complete'),'successful fresh popup Download after reload',60000);
+  const saved=final.jobs.find(j=>j.selection.filename==='native-after-refresh.mp4');
+  assert.equal(saved.selection.epoch,detected.tab.epoch);assert.notEqual(saved.selection.documentId,oldDocumentId);
+  assert.ok(![...failedIds,inFlight.id].includes(saved.id));
+  const browser=await popup.evaluate(async id=>(await chrome.downloads.search({id}))[0],saved.browserDownloadId);
+  assert.equal(browser.state,'complete');assert.equal(path.basename(browser.filename),'native-after-refresh.mp4');
+  execFileSync('ffmpeg',['-v','error','-xerror','-i',browser.filename,'-f','null','-'],{stdio:'pipe'});
+  const all=await popup.evaluate(()=>chrome.downloads.search({}));assert.equal(all.length,2,'one original save and exactly one fresh save');
+  assert.deepEqual(await files(),[]);assert.equal((await hostState()).status,undefined);
+  report.cases.push({id:'reset-survives-worker-restart-and-fresh-popup-download-saves-once',restored:restored.jobs,job:saved,browser,decode:'ffmpeg -xerror exit 0',totalBrowserDownloads:all.length});
+  console.log('Actual reload cleared failures; new popup download saved once and decoded after worker restart');
+ } else if(mediaFailures) {
   for(const mode of ['expired','truncated']) {
    mediaFailure=mode;const before=report.requests.length;const job=await start('native-'+mode);const failed=(await done(job.id)).jobs.find(j=>j.id===job.id);
    assert.equal(failed.phase,'failed',JSON.stringify(failed));assert.equal(failed.browserDownloadId,undefined);assert.equal(failed.attachment,undefined);assert.equal(failed.tempFile,undefined);assert.deepEqual(await files(),[]);assert.equal((await hostState()).status,undefined);
@@ -191,8 +236,8 @@ try{
  const actualHidden=await until(()=>popup.evaluate(async url=>chrome.downloads.search({url}),uncertainJob.saveIntent.objectUrl),r=>r.length===1&&r[0].state==='complete','actual hidden save complete');const reveal=await connectTarget(port,worker.url());await reveal.evaluate(()=>globalThis.__fixtureRestoreSearch());reveal.close();const revealed=await done(uncertain.id);assert.equal(revealed.jobs.find(j=>j.id===uncertain.id).phase,'complete');assert.deepEqual(await files(),[]);report.cases.push({id:'transient-empty-search-retains-native-blob-until-exact-settlement',uncertain:uncertainJob,held,actual:actualHidden[0],after:revealed.jobs.find(j=>j.id===uncertain.id)});console.log('Actual save with transient empty search retains native file, then reconciles exact settlement');
  const browserCancelHook=await connectTarget(port,worker.url());await browserCancelHook.evaluate(()=>{const listener=item=>{chrome.downloads.onCreated.removeListener(listener);void chrome.downloads.cancel(item.id);};chrome.downloads.onCreated.addListener(listener);});browserCancelHook.close();
  const saveCancel=await start('native-browser-interrupted');const interrupted=await done(saveCancel.id);const interruptedJob=interrupted.jobs.find(j=>j.id===saveCancel.id);const interruptedItem=await popup.evaluate(async id=>(await chrome.downloads.search({id}))[0],interruptedJob.browserDownloadId);report.browserInterruption={job:interruptedJob,item:interruptedItem};assert.equal(interruptedItem.state,'interrupted');assert.equal(interruptedJob.phase,'interrupted');assert.deepEqual(await files(),[]);report.cases.push({id:'actual-browser-interruption-before-ID-persistence',job:interruptedJob,item:interruptedItem});console.log('Actual Chrome onCreated cancellation reconciled as interrupted');
- slow=true;pageOnly=true;const navigation=await start('native-navigation');await until(hostState,s=>s.status?.jobId===navigation.id&&s.status.phase==='processing'&&s.metrics.active>0,'navigation active page IO');await page.goto(origin+'/replacement');const navState=await done(navigation.id);const navJob=navState.jobs.find(j=>j.id===navigation.id);assert.ok(navJob.attachment);assert.equal(navJob.failure.code,'download-cleanup-pending');assert.equal((await call({type:'download-cancel',jobId:navigation.id})).ok,false);
- await page.close();const cleared=await until(snapshot,r=>!r.jobs.find(j=>j.id===navigation.id)?.attachment,'closed original tab cleanup');assert.deepEqual(await files(),[]);report.cases.push({id:'navigation-quarantine-until-positive-closed-tab-proof',blocked:navJob,after:cleared.jobs.find(j=>j.id===navigation.id)});console.log('Navigation retains unknown physical identity; closed-tab proof releases cleanup');
+ slow=true;pageOnly=true;const navigation=await start('native-navigation');await until(hostState,s=>s.status?.jobId===navigation.id&&s.status.phase==='processing'&&s.metrics.active>0,'navigation active page IO');await page.goto(origin+'/replacement');const navState=await until(snapshot,r=>{const job=r.jobs.find(j=>j.id===navigation.id);return !job||['failed','interrupted'].includes(job.phase);},'old navigation failure settles or remains quarantined');const navJob=navState.jobs.find(j=>j.id===navigation.id);if(navJob){assert.ok(navJob.attachment);assert.equal(navJob.failure.code,'download-cleanup-pending');assert.equal((await call({type:'download-cancel',jobId:navigation.id})).ok,false);}
+ await page.close();const cleared=await until(snapshot,r=>!r.jobs.find(j=>j.id===navigation.id)?.attachment,'closed original tab cleanup');assert.deepEqual(await files(),[]);report.cases.push({id:'navigation-retains-live-documents-and-releases-destroyed-ones',blocked:navJob,after:cleared.jobs.find(j=>j.id===navigation.id)});console.log('Navigation cleanup follows exact-document lifetime and closed-tab proof');
  }
  host.close();
  report.ok=true;

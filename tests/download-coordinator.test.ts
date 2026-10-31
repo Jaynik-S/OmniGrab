@@ -11,13 +11,14 @@ function fixture(initial?: DownloadState, restoreDelay = 0) {
  let notify: (() => void) | undefined;
  const saves: string[] = [], starts: string[] = [], downloads: Array<{ id: number; url: string; state: 'in_progress' | 'complete' | 'interrupted' }> = [];
  const hosts = new Map<string, HostStatus>();
+ const epochs = new Map<number, number>();
  const store = new DownloadStore({ load: async () => {if(restoreDelay)await new Promise(r=>setTimeout(r,restoreDelay));return durable;}, save: async s => { if(fail || savingFailure && s.jobs.some(j=>j.phase==='saving')) throw Error('disk'); durable = structuredClone(s); saves.push(s.jobs.map(j => j.phase).join(','));notify?.(); } });
- const deps = { store, select: async (r: ReturnType<typeof request>) => ({ ...selection, mediaId: r.mediaId, sourceUrl: selection.sourceUrl + '?id=' + r.mediaId }), validate: async () => valid,
+ const deps = { store, select: async (r: ReturnType<typeof request>) => ({ ...selection, epoch: r.epoch, mediaId: r.mediaId, sourceUrl: selection.sourceUrl + '?id=' + r.mediaId }), validate: async () => valid, currentEpoch: async (tabId: number) => epochs.get(tabId),
  host: { status: async () => [...hosts.values()], prepare: async (j: DownloadJob) => { assert.ok(durable?.jobs.find(x => x.id === j.id)?.attachment); starts.push(j.id); hosts.set(j.id,{jobId:j.id,phase:'resolving',started:true}); return {type:'download-attach' as const,jobId:j.id,capability:j.attachment!.capability,selection:j.selection,expiresAt:Date.now()+10000}; }, run: async () => {}, cancel: async () => {}, release: async (j: DownloadJob) => {hosts.delete(j.id);}, confirm: async () => {}, sweep: async () => {} },
  attach: async () => {}, detach: async () => settled,
  browser: { save: async (j: DownloadJob) => { assert.ok(durable?.jobs.find(x=>x.id===j.id)?.saveIntent); const item={id:++id,url:j.saveIntent!.objectUrl,state:'in_progress' as const};downloads.push(item);return item.id; }, search: async (j: DownloadJob) => {if(failSearch)throw Error('search failed');return downloads.filter(d=> j.browserDownloadId !== undefined ? d.id===j.browserDownloadId : d.url===j.saveIntent?.objectUrl);}, cancel: async (n:number) => { const d=downloads.find(d=>d.id===n);if(d&&!holdCancel)d.state='interrupted'; } }, uuid: () => 'job'+(++id), capability: () => 'a'.repeat(64), now: Date.now };
  const create = () => createDownloadCoordinator(deps); const coordinator = create();
- return { coordinator, create, store, hosts, downloads, starts, saves, onSave:(callback:()=>void)=>{notify=callback;}, fail: () => {fail=true;}, failSaving:()=>{savingFailure=true;}, recover: () => {fail=false;savingFailure=false;}, stale:()=>{valid=false;}, unsettled:()=>{settled=false;},holdCancel:()=>{holdCancel=true;},failSearch:()=>{failSearch=true;}, ready(id:string) { hosts.set(id,{jobId:id,phase:'ready-to-save',started:true,tempFile:id+'.mp4',objectUrl:'blob:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/'+id}); } };
+ return { coordinator, create, store, hosts, downloads, starts, saves, onSave:(callback:()=>void)=>{notify=callback;}, fail: () => {fail=true;}, failSaving:()=>{savingFailure=true;}, recover: () => {fail=false;savingFailure=false;}, stale:()=>{valid=false;}, unsettled:()=>{settled=false;}, settled:()=>{settled=true;}, refreshed:(tabId=1, epoch=2)=>{epochs.set(tabId,epoch);},holdCancel:()=>{holdCancel=true;},failSearch:()=>{failSearch=true;}, ready(id:string) { hosts.set(id,{jobId:id,phase:'ready-to-save',started:true,tempFile:id+'.mp4',objectUrl:'blob:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/'+id}); } };
 }
 test('durable start is idempotent and admits one active plus two queued', async()=>{
  const f=fixture(); const a=await f.coordinator.start(request()); assert.equal(a.ok,true); await f.coordinator.reconcile();
@@ -107,4 +108,68 @@ test('quota failure is durable and actionable after physical cleanup, with no br
  await f.coordinator.reconcile();const failed=(await f.store.read()).jobs[0]!;
  assert.equal(failed.phase,'failed');assert.equal(failed.failure?.code,'download-storage-quota-exceeded');assert.match(failed.failure!.message,/Free space and retry/);
  assert.equal(failed.attachment,undefined);assert.equal(failed.tempFile,undefined);assert.equal(f.downloads.length,0);
+});
+
+function historyJob(id: string, phase: DownloadJob['phase'], overrides: Partial<DownloadSelection> = {}): DownloadJob {
+ return {version:1,id,requestId:id,selection:{...selection,...overrides},phase,createdAt:1,updatedAt:1,
+  progress:{phase:'processing',inputBytes:0,outputBytes:0}};
+}
+
+test('page refresh removes only that pages old failures, preserving current failures, other tabs, saved files and active jobs',async()=>{
+ const oldFailed=historyJob('old-failed','failed');
+ const oldInterrupted=historyJob('old-interrupted','interrupted');
+ const currentFailed=historyJob('current-failed','failed',{epoch:2});
+ const otherFailed=historyJob('other-failed','failed',{tabId:2});
+ const saved=historyJob('saved','complete');
+ const canceled=historyJob('canceled','canceled');
+ const running=historyJob('running','processing');
+ const f=fixture({version:1,jobs:[oldFailed,oldInterrupted,currentFailed,otherFailed,saved,canceled,running]});
+ f.hosts.set('running',{jobId:'running',phase:'processing',started:true});
+ f.refreshed();
+ const result=await f.coordinator.snapshot();
+ assert.equal(result.ok,true);
+ assert.deepEqual(result.jobs.map(j=>j.id),['current-failed','other-failed','saved','canceled','running']);
+ assert.equal(result.jobs.at(-1)!.phase,'processing');
+ assert.deepEqual((await f.store.read()).jobs,result.jobs,'reset is persisted, not merely hidden in the popup');
+});
+
+test('refresh settles an old failed attachment before removing it and allows a fresh download attempt',async()=>{
+ const f=fixture();await f.coordinator.start(request());await f.coordinator.reconcile();
+ const old=(await f.store.read()).jobs[0]!;
+ f.unsettled();f.refreshed();
+ f.hosts.set(old.id,{jobId:old.id,phase:'failed',started:true,error:'download-processing-failed'});
+ await f.coordinator.reconcile();
+ const held=(await f.store.read()).jobs[0]!;
+ assert.equal(held.phase,'failed');assert.ok(held.attachment);assert.ok(held.tempFile);
+ assert.equal(f.hosts.size,1,'an unacknowledged attachment still owns its resources');
+ f.settled();
+ await f.coordinator.reconcile();
+ assert.deepEqual((await f.store.read()).jobs,[]);
+ assert.equal(f.hosts.size,0);
+ const fresh=await f.coordinator.start({...request(2),epoch:2});
+ assert.equal(fresh.ok,true);if(!fresh.ok)throw Error('fresh start rejected');
+ await f.coordinator.reconcile();
+ assert.notEqual(fresh.job.id,old.id);
+ assert.equal((await f.store.read()).jobs[0]!.phase,'resolving');
+ assert.equal(f.starts.length,2);
+});
+
+test('an old attempt failing after refresh is removed after cleanup, including after coordinator recreation',async()=>{
+ const f=fixture();await f.coordinator.start(request());await f.coordinator.reconcile();
+ const old=(await f.store.read()).jobs[0]!;f.refreshed();
+ await f.coordinator.reconcile();assert.equal((await f.store.read()).jobs[0]!.phase,'resolving');
+ f.hosts.set(old.id,{jobId:old.id,phase:'failed',started:true,error:'download-processing-failed'});
+ await f.create().reconcile();
+ assert.deepEqual((await f.store.read()).jobs,[]);assert.equal(f.hosts.size,0);
+ assert.equal(f.downloads.length,0);
+});
+
+test('refresh retains uncertain browser saves while removing unrelated settled failures',async()=>{
+ const uncertain=historyJob('uncertain','interrupted');
+ uncertain.saveIntent={objectUrl:'blob:chrome-extension://'+'a'.repeat(32)+'/uncertain',attemptedAt:1};
+ uncertain.failure={code:'download-save-uncertain',message:'Chrome save outcome is unknown.'};
+ const f=fixture({version:1,jobs:[uncertain,historyJob('settled','failed')]});f.refreshed();
+ const result=await f.coordinator.snapshot();
+ assert.equal(result.ok,true);assert.deepEqual(result.jobs.map(j=>j.id),['uncertain']);
+ assert.ok(result.jobs[0]!.saveIntent);assert.equal(f.downloads.length,0);
 });
