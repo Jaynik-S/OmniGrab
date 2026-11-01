@@ -90,7 +90,7 @@ chrome.webNavigation.onErrorOccurred.addListener(details => {
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   lifecycle.removed(tabId);
-  void store.dispatch(s => removeTab(s, tabId)).catch(report);
+  void store.dispatch(s => removeTab(s, tabId)).then(() => downloads.reconcile()).catch(report);
 });
 
 const filter = { urls: ['http://*/*', 'https://*/*'] };

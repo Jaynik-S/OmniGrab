@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "controls": [
+    {
+      "rawEvidence": ".cache/download-coordinator/native-1793478826911-32212/evidence.json",
+      "rawSha256": "72068a64073bd22d70660b871213e0b2770b01f00f2f331d825c1531537699db",
+      "ok": true,
+      "errors": [],
+      "closedOwnedBrowser": true,
+      "closedOwnedServer": true,
+      "cases": [
+        "actual-chrome-download-complete",
+        "popup-closure-real-sw-stop-wake-no-replay",
+        "native-cancel-physical-socket-opfs-cleanup",
+        "missing-audio-real-worker-error-cleanup",
+        "silent-dedicated-worker-termination",
+        "offscreen-loss-no-restart-cleanup",
+        "real-ID-save-failure-plus-host-loss-plus-SW-restart-no-duplicate",
+        "transient-empty-search-retains-native-blob-until-exact-settlement",
+        "actual-browser-interruption-before-ID-persistence",
+        "navigation-retains-live-documents-and-releases-destroyed-ones"
+      ],
+      "serviceWorkerStoppedEvents": [
+        {
+          "versionId": "0",
+          "runningStatus": "stopped",
+          "observedAt": 1793478830536
+        },
+        {
+          "versionId": "0",
+          "runningStatus": "stopped",
+          "observedAt": 1793478849735
+        }
+      ]
+    },
+    {
+      "rawEvidence": ".cache/download-coordinator/native-1793494990440-39396/evidence.json",
+      "rawSha256": "87a4b0209ed72ceb15b8af88ec535e09a868efea7c73ba53458994e05c055ed9",
+      "ok": true,
+      "errors": [],
+      "closedOwnedBrowser": true,
+      "closedOwnedServer": true,
+      "cases": [
+        "actual-chrome-download-complete",
+        "actual-sw-stop-after-attach-before-run",
+        "settled-bootstrap-permits-one-new-native-save",
+        "actual-sw-stop-after-prepare-before-attach-cleans-without-source-tab"
+      ],
+      "serviceWorkerStoppedEvents": [
+        {
+          "versionId": "0",
+          "runningStatus": "stopped",
+          "observedAt": 1793494995002
+        },
+        {
+          "versionId": "0",
+          "runningStatus": "stopped",
+          "observedAt": 1793494997602
+        }
+      ]
+    }
+  ]
+}

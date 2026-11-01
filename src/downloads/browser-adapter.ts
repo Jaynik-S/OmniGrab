@@ -35,6 +35,10 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
   }catch{return false;}
  }
  return {host,validate,
+  async scheduleRecovery(delayMs: number) {
+   if(!delayMs&&!await exists())return;
+   await manager.ensure();await call('schedule-recovery',{delayMs});
+  },
   async currentEpoch(tabId: number) {
    const tab=(await readDetection()).tabs[tabId];
    return tab?.documentId ? tab.epoch : undefined;

@@ -195,7 +195,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
           technical.append(element(document, 'p', job.failure.code, 'muted'));
         }
         if (job.phase === 'complete') article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
-        const blocked = ['download-save-uncertain', 'download-cleanup-pending'].includes(job.failure?.code ?? '');
+        const cleanupPending = !active.has(job.phase) && !!(job.attachment || job.tempFile);
+        if (cleanupPending) article.append(element(document, 'p', 'Finishing resource cleanup. Retry becomes available when cleanup completes.', 'muted'));
+        const blocked = cleanupPending || job.failure?.code === 'download-save-uncertain';
         const cancel = active.has(job.phase) && options.cancel;
         const retry = !active.has(job.phase) && job.phase !== 'complete' && options.retry;
         if (cancel || retry) {

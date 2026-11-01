@@ -49,6 +49,8 @@ After changing extension code, run `npm.cmd run build`, reload the extension, an
 
 Refreshing or navigating the page clears its earlier failed/interrupted downloads once cleanup finishes. Saved history and other tabs are preserved. Downloads still active in Chrome retain their save state.
 
+Transient media reads retry automatically, and cleanup recovery keeps queued downloads moving. See [HLS reliability and verification](docs/HLS_DOWNLOAD_RELIABILITY.md) for the tested scenarios and limits.
+
 Rescan checks current media elements and resource history and retries failed manifest probes. It does not start playback or force fresh network requests.
 
 ## 🎞️ Supported media

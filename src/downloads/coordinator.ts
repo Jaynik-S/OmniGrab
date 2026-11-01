@@ -2,13 +2,15 @@ import type { DownloadJob, DownloadSelection, DownloadStartRequest } from './mod
 import type { DownloadHost } from './host-protocol.ts';
 import type { DownloadAttachment } from './transport.ts';
 import { DownloadStore, isTerminalPhase } from './store.ts';
-import { storageFailureMessage } from './storage.ts';
+import { failureMessage } from './errors.ts';
 export type JobOutcome = { ok: true; job: DownloadJob } | { ok: false; error: { code: string; message: string }; job?: DownloadJob };
 export interface BrowserTransfer { id: number; url: string; state: 'in_progress' | 'complete' | 'interrupted'; }
 export interface CoordinatorDependencies {
  store: DownloadStore; select(request: DownloadStartRequest): Promise<DownloadSelection>;
  validate(selection: DownloadSelection): Promise<boolean>; host: DownloadHost;
  currentEpoch?(tabId: number): Promise<number | undefined>;
+ /** Offscreen wake survives service-worker suspension; zero cancels the pending wake. */
+ scheduleRecovery?(delayMs: number): void | Promise<void>;
  attach(attachment: DownloadAttachment): Promise<void>; detach(job: DownloadJob): Promise<boolean>;
  browser: { save(job: DownloadJob): Promise<number>; search(job: DownloadJob): Promise<BrowserTransfer[]>; cancel(id: number): Promise<void> };
  uuid?: () => string; capability?: () => string; now?: () => number;
@@ -20,8 +22,9 @@ export function trustedPopup(sender: chrome.runtime.MessageSender, runtimeId: st
 export function createDownloadCoordinator(d: CoordinatorDependencies) {
  const now = d.now ?? Date.now, uuid = d.uuid ?? (() => crypto.randomUUID());
  let tail = Promise.resolve();
+ let recoveryDelay = 500;
  const serial = <T>(work: () => Promise<T>): Promise<T> => { const next = tail.then(work); tail = next.then(()=>{},()=>{}); return next; };
- const error = (code: string, job?: DownloadJob): JobOutcome => ({ok:false,error:{code,message:code==='download-cleanup-pending'?'Close the original source tab to finish download cleanup.':code.replaceAll('-',' ')},...(job ? {job} : {})});
+ const error = (code: string, job?: DownloadJob): JobOutcome => ({ok:false,error:{code,message:code==='download-cleanup-pending'?'Download cleanup is still waiting for resource settlement. Recovery will retry automatically.':code.replaceAll('-',' ')},...(job ? {job} : {})});
  const readJob = async (id: string) => (await d.store.read()).jobs.find(j=>j.id===id);
  async function patch(id: string, update: (job: DownloadJob) => void) {
   // All coordinator mutations hold serial(). Do not emit storage changes for a readonly refresh.
@@ -32,20 +35,22 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   const state = await d.store.dispatch(s=>({...s,jobs:s.jobs.map(j=>j.id===id?next:j)}));return state.jobs.find(j=>j.id===id)!;
  }
  async function cleanup(job: DownloadJob): Promise<boolean> {
+  // A host that never accepted run could not issue any page-side media reads.
+  const unstarted=!!job.attachment && (await d.host.status()).some(status=>status.jobId===job.id&&!status.started);
   await d.host.cancel(job.id);
   if(job.attachment) {
-   if(!await d.detach(job)) {
-    await patch(job.id,j=>{j.failure={code:'download-cleanup-pending',message:'Close the original source tab to finish download cleanup.'};});
+   if(!unstarted&&!await d.detach(job)) {
+    await patch(job.id,j=>{j.failure??={code:'download-cleanup-pending',message:'Download cleanup is still waiting for resource settlement.'};});
     return false;
    }
    await d.host.confirm(job.id,job.attachment.capability);
    job=await patch(job.id,j=>{delete j.attachment;});
   }
   await d.host.release(job);
-  await patch(job.id,j=>{delete j.tempFile;});return true;
+  await patch(job.id,j=>{delete j.tempFile;if(j.failure?.code==='download-cleanup-pending')delete j.failure;});return true;
  }
  async function finish(job: DownloadJob, phase: 'complete'|'failed'|'interrupted'|'canceled', code?: string) {
-  job=await patch(job.id,j=>{j.phase=phase;if(code)j.failure={code,message:storageFailureMessage(code) ?? code.replaceAll('-',' ')};});
+  job=await patch(job.id,j=>{j.phase=phase;if(code)j.failure={code,message:failureMessage(code) ?? code.replaceAll('-',' ')};});
   return await cleanup(job);
  }
  async function browserState(job: DownloadJob): Promise<void> {
@@ -72,7 +77,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   }
   jobs=(await d.store.read()).jobs;
   // Unsettled old identities block all replacement IO, including after a host/browser restart.
-  for(const job of jobs.filter(j=>isTerminalPhase(j.phase) && (j.attachment || j.tempFile)))if(!await cleanup(job))return;
+  for(const job of jobs.filter(j=>isTerminalPhase(j.phase) && (j.attachment || j.tempFile || j.failure?.code==='download-cleanup-pending')))if(!await cleanup(job))return;
   const statuses=await d.host.status();
   jobs=(await d.store.read()).jobs;
   const active=jobs.find(j=>!isTerminalPhase(j.phase)&&j.phase!=='queued');
@@ -99,8 +104,13 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   if(!queued) {await d.host.sweep(jobs.flatMap(j=>j.tempFile?[j.tempFile]:[]));return;}
   if(!await d.validate(queued.selection)) {await finish(queued,'failed','download-stale-selection');return reconcileInner();}
   let job=await patch(queued.id,j=>{j.phase='resolving';j.tempFile=j.id+'.mp4';j.attachment={jobId:j.id,capability:d.capability?.() ?? crypto.randomUUID()+crypto.randomUUID(),tabId:j.selection.tabId,frameId:j.selection.frameId,documentId:j.selection.documentId};});
-  try {const attachment=await d.host.prepare(job);await d.attach(attachment);await d.host.run(job.id);}
-  catch {await finish(job,'failed','download-host-start-failed');}
+  let attachAttempted=false;
+  try {const attachment=await d.host.prepare(job);attachAttempted=true;await d.attach(attachment);await d.host.run(job.id);}
+  catch {
+   // No producer can know this capability until attach is invoked, even if prepare lost its reply.
+   if(!attachAttempted)job=await patch(job.id,j=>{delete j.attachment;});
+   if(await finish(job,'failed','download-host-start-failed'))return reconcileInner();
+  }
  }
  async function clearOldFailures() {
   if(!d.currentEpoch)return;
@@ -115,7 +125,22 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   // Unsettled records retain cleanup authority; only durably settled failures can disappear.
   if(removed.size)await d.store.dispatch(state=>({...state,jobs:state.jobs.filter(job=>!removed.has(job.id))}));
  }
- const reconcile = () => serial(async()=>{try {await reconcileInner();await clearOldFailures();return {ok:true as const,jobs:(await d.store.read()).jobs};}catch {return {ok:false as const,error:{code:'download-reconcile-failed',message:'Download reconciliation failed'},jobs:(await d.store.read()).jobs};}});
+ const reconcile = () => serial(async()=>{
+  let failure: {code:string;message:string} | undefined;
+  try {await reconcileInner();await clearOldFailures();}
+  catch {failure={code:'download-reconcile-failed',message:'Download reconciliation failed. Cleanup will be retried.'};}
+  let jobs: DownloadJob[]=[];
+  try {jobs=(await d.store.read()).jobs;}
+  catch {failure??={code:'download-reconcile-failed',message:'Download metadata could not be read. Recovery will be retried.'};}
+  if(d.scheduleRecovery) {
+   const pending=!!failure || jobs.some(job=>!isTerminalPhase(job.phase) || job.attachment || job.tempFile || job.failure?.code==='download-save-uncertain');
+   try {
+    await d.scheduleRecovery(pending?recoveryDelay:0);
+    recoveryDelay=pending?Math.min(recoveryDelay*2,5000):500;
+   }catch {failure??={code:'download-recovery-schedule-failed',message:'Download recovery could not be scheduled. Reopen the popup to retry cleanup.'};}
+  }
+  return failure?{ok:false as const,error:failure,jobs}:{ok:true as const,jobs};
+ });
  const kick = () => {void reconcile();};
  async function start(request: DownloadStartRequest): Promise<JobOutcome> {
   const outcome=await serial(async(): Promise<JobOutcome>=>{
@@ -158,7 +183,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
  async function retry(id: string, requestId: string): Promise<JobOutcome> {
   try {
   const job=await readJob(id);if(!job||!isTerminalPhase(job.phase)||job.phase==='complete')return error('download-retry-invalid',job);
-  if(job.attachment)return error('download-cleanup-pending',job);
+  if(job.attachment || job.tempFile)return error('download-cleanup-pending',job);
   if(job.saveIntent) {
    const matches=await d.browser.search(job);
    if(matches.length!==1||matches[0]!.state!=='interrupted')return error('download-save-uncertain',job);

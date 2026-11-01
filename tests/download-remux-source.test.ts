@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createDownloadTransport } from '../src/downloads/transport.ts';
+import { attachPage, selection as pageSelection } from './download-transport-fixtures.ts';
 import { RemuxSourceAdapter } from '../src/downloads/remux-source.ts';
 import type { DownloadPlan, ResourceFetch, ResourceGrant } from '../src/downloads/model.ts';
 
@@ -447,9 +449,159 @@ test('invalid ranges, lengths, encoded or truncated bodies are terminal without 
     [206, { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' }, 5, /limit/, false],
     [206, { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4', 'Content-Encoding': 'gzip' }, 4, /Encoded/, false],
   ] as const) {
+    let requests = 0;
     const source = new RemuxSourceAdapter(plan([{ url, ...(restricted ? { range: { start: 0, end: 3 } } : {}) }]),
-      async () => new Response(new Uint8Array(bytes), { status, headers }), new AbortController().signal, () => {}, { prefetch: false });
-    try { await assert.rejects(read(source, url), pattern); assert.equal(source.metrics.cachedBytes, 0); assert.equal(source.metrics.inFlightBytes, 0); }
+      async () => { requests++; return new Response(new Uint8Array(bytes), { status, headers }); }, new AbortController().signal, () => {}, { prefetch: false });
+    try { await assert.rejects(read(source, url), pattern); assert.equal(requests, 1); assert.equal(source.metrics.cachedBytes, 0); assert.equal(source.metrics.inFlightBytes, 0); }
     finally { source.dispose(); await source.settled(); }
   }
+});
+
+
+test('a partial transient body is discarded before one exact whole-window retry is cached', async () => {
+  const url = base + 'partial-retry.bin', ranges: string[] = [];
+  let transferred = 0;
+  const source = new RemuxSourceAdapter(plan([{ url }]), async (_input, init) => {
+    ranges.push(new Headers(init?.headers).get('Range')!);
+    if (ranges.length > 1) return new Response(Uint8Array.from({ length: 16 }, (_, n) => n),
+      { status: 206, headers: { 'Content-Range': 'bytes 0-15/16', 'Content-Length': '16' } });
+    let partial = false;
+    return new Response(new ReadableStream<Uint8Array>({ pull(stream) {
+      if (!partial) { partial = true; stream.enqueue(Uint8Array.of(99, 98, 97)); }
+      else stream.error(new TypeError('network connection lost'));
+    } }, { highWaterMark: 0 }), { status: 206, headers: { 'Content-Range': 'bytes 0-15/16', 'Content-Length': '16' } });
+  }, new AbortController().signal, bytes => { transferred += bytes; }, { prefetch: false, readWindowBytes: 16 });
+  try {
+    assert.deepEqual([...(await read(source, url, 0, 15)).bytes], [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15]);
+    assert.deepEqual([...(await read(source, url, 1, 3)).bytes], [1,2,3]);
+    assert.deepEqual(ranges, ['bytes=0-15', 'bytes=0-15']);
+    assert.equal(transferred, 19, 'progress counts physical partial and replacement bytes');
+    assert.equal(source.metrics.cachedBytes, 16); assert.equal(source.metrics.maximumInFlightBytes, 16);
+    assert.equal(source.metrics.inFlightBytes, 0); assert.equal(source.metrics.active, 0);
+  } finally { source.dispose(); await source.settled(); }
+});
+
+test('exhausted transient body retries fail safely and forbid all subsequent network reads', async () => {
+  const url = base + 'exhausted-retry.bin'; let requests = 0, transferred = 0;
+  const source = new RemuxSourceAdapter(plan([{ url }]), async () => {
+    requests++; let partial = false;
+    return new Response(new ReadableStream<Uint8Array>({ pull(stream) {
+      if (!partial) { partial = true; stream.enqueue(Uint8Array.of(7,8,9)); }
+      else stream.error(new TypeError('network connection lost'));
+    } }, { highWaterMark: 0 }), { status: 206, headers: { 'Content-Range': 'bytes 0-15/16', 'Content-Length': '16' } });
+  }, new AbortController().signal, bytes => { transferred += bytes; }, { prefetch: false, readWindowBytes: 16 });
+  try {
+    await assert.rejects(read(source, url), { message: 'download-media-read-failed' });
+    await source.settled();
+    assert.equal(requests, 3); assert.equal(transferred, 9);
+    assert.equal(source.metrics.cachedBytes, 0); assert.equal(source.metrics.inFlightBytes, 0); assert.equal(source.metrics.active, 0);
+    await assert.rejects(read(source, url), { message: 'download-media-read-failed' });
+    assert.equal(requests, 3, 'an exhausted source must not start another physical attempt');
+  } finally { source.dispose(); await source.settled(); }
+});
+
+test('known transient fetch errors and HTTP statuses recover while definite HTTP failures stay fatal', async () => {
+  const url = base + 'classified-retry.bin';
+  for (const failure of [new TypeError('fetch failed'), new DOMException('connection lost', 'NetworkError'),
+    new Error('download-network-error'), new Error('download-timeout'), new Error('download-worker-fetch-failed'),
+    new Error('download-http:503'), 408, 429, 500, 503, 401, 403, 404, 410]) {
+    let requests = 0;
+    const source = new RemuxSourceAdapter(plan([{ url }]), async () => {
+      if (++requests === 1) {
+        if (failure instanceof Error) throw failure;
+        return new Response(null, { status: failure });
+      }
+      return new Response(Uint8Array.of(0,1,2,3), { status: 206,
+        headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' } });
+    }, new AbortController().signal, () => {}, { prefetch: false, readWindowBytes: 4 });
+    try {
+      if (typeof failure === 'number' && [401,403,404,410].includes(failure)) {
+        await assert.rejects(read(source, url), { message: `download-media-http-${failure}` });
+        assert.equal(requests, 1);
+      } else {
+        assert.deepEqual([...(await read(source, url, 0, 3)).bytes], [0,1,2,3]);
+        assert.equal(requests, 2);
+      }
+    } finally { source.dispose(); await source.settled(); }
+  }
+});
+
+test('whole-window retry waits for physical HTTP body cancellation before opening its replacement', async () => {
+  const url = base + 'cancel-before-retry.bin'; let requests = 0, cancelStarted = false;
+  let release!: () => void; const cancellation = new Promise<void>(resolve => { release = resolve; });
+  const source = new RemuxSourceAdapter(plan([{ url }]), async () => {
+    if (++requests === 1) return new Response(new ReadableStream<Uint8Array>({
+      cancel() { cancelStarted = true; return cancellation; },
+    }, { highWaterMark: 0 }), { status: 503 });
+    return new Response(Uint8Array.of(0,1,2,3), { status: 206,
+      headers: { 'Content-Range': 'bytes 0-3/4', 'Content-Length': '4' } });
+  }, new AbortController().signal, () => {}, { prefetch: false, readWindowBytes: 4 });
+  const pending = read(source, url, 0, 3); pending.catch(() => {});
+  try {
+    await until(() => cancelStarted);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(requests, 1); assert.equal(source.metrics.active, 1);
+    assert.equal(source.metrics.cachedBytes, 0); assert.equal(source.metrics.inFlightBytes, 0);
+    release(); assert.deepEqual([...(await pending).bytes], [0,1,2,3]);
+    assert.equal(requests, 2); assert.equal(source.metrics.maximumActive, 1);
+  } finally { release(); source.dispose(); await Promise.allSettled([pending]); await source.settled(); }
+});
+
+test('cancel during retry backoff settles promptly with zero staging and no replacement request', async () => {
+  const url = base + 'cancel-backoff.bin', controller = new AbortController(); let requests = 0;
+  const source = new RemuxSourceAdapter(plan([{ url }]), async () => { requests++; throw new TypeError('fetch failed'); },
+    controller.signal, () => {}, { prefetch: false });
+  const pending = read(source, url); pending.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await until(() => requests === 1); await new Promise(resolve => setImmediate(resolve));
+    assert.doesNotThrow(() => source.check(), 'a retryable error must leave the source usable during backoff');
+    assert.equal(source.metrics.active, 1); assert.equal(source.metrics.inFlightBytes, 0);
+    controller.abort(); await assert.rejects(pending, { name: 'AbortError' });
+    assert.equal(await Promise.race([source.settled().then(() => true), new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 50); })]), true);
+    assert.equal(requests, 1); assert.equal(source.metrics.active, 0); assert.equal(source.metrics.inFlightBytes, 0);
+    assert.equal(source.metrics.cachedBytes, 0);
+  } finally { clearTimeout(timer); controller.abort(); source.dispose(); await Promise.allSettled([pending]); await source.settled(); }
+});
+
+test('a transient speculative body recovers without poisoning the foreground or duplicating bytes', async () => {
+  const urls = [base + 'foreground-retry.ts', base + 'speculative-retry.ts'];
+  const fixture = streams(Object.fromEntries(urls.map(url => [url, 16]))); let failures = 0;
+  const source = new RemuxSourceAdapter(plan(urls.map(url => ({ url }))), async (input, init) => {
+    if (String(input) === urls[1] && failures++ === 0) return new Response(new ReadableStream({
+      pull(stream) { stream.error(new TypeError('connection lost')); },
+    }, { highWaterMark: 0 }), { status: 206, headers: { 'Content-Range': 'bytes 0-15/16', 'Content-Length': '16' } });
+    return fixture.fetcher(input, init);
+  }, new AbortController().signal, () => {}, { readWindowBytes: 16 });
+  try {
+    assert.deepEqual([...(await read(source, urls[0], 0, 3)).bytes], [0,1,2,3]);
+    await source.settled();
+    assert.deepEqual([...(await read(source, urls[1], 0, 3)).bytes], [0,1,2,3]);
+    assert.equal(failures, 2); assert.equal(source.metrics.requests, 3); assert.equal(source.metrics.cachedBytes, 32);
+    assert.ok(source.metrics.maximumActive <= 4); assert.ok(source.metrics.maximumSpeculative <= 3);
+  } finally { source.dispose(); await source.settled(); }
+});
+
+for(const route of ['direct','page'] as const)test(`actual ${route} binary transport retains retryable network identity through a partially consumed body`,async()=>{
+ const url=base+'binary-fragment.m4s';const p=plan([{url}]);p.selection={...pageSelection,sourceUrl:p.selection.sourceUrl,videoUrl:p.selection.videoUrl};
+ let calls=0;
+ const io:typeof fetch=async()=>{
+  const attempt=++calls;let part=0;
+  const body=new ReadableStream<Uint8Array>({pull(c){
+   if(attempt===1){if(part++===0)c.enqueue(new Uint8Array([0,1,2]));else c.error(new TypeError('network connection lost'));}
+   else{c.enqueue(Uint8Array.from({length:16},(_,n)=>n));c.close();}
+  }},{highWaterMark:0});
+  return new Response(body,{status:206,headers:{'Content-Length':'16','Content-Range':'bytes 0-15/16'}});
+ };
+ const transport=createDownloadTransport({jobId:'composition-'+route,selection:p.selection,runtimeId:'test',validateDocument:async()=>true,
+  fetcher:route==='direct'?io:async()=>new Response(null,{status:403})});
+ transport.grantResources(p.resources);
+ if(route==='page')await attachPage(transport,io);
+ const source=new RemuxSourceAdapter(p,transport.fetch,new AbortController().signal,()=>{},{readWindowBytes:16,prefetch:false});
+ try{
+  assert.deepEqual([...(await read(source,url,0,15)).bytes],Array.from({length:16},(_,n)=>n));
+  await source.settled();await until(()=>transport.metrics.active===0);
+  assert.equal(calls,2);assert.equal(source.metrics.requests,2);assert.equal(source.metrics.cachedBytes,16);
+  assert.equal(transport.metrics.quarantined,0);assert.ok(transport.metrics.maximumActive<=1);
+ }finally{source.dispose();await source.settled();await transport.dispose();}
 });

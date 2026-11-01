@@ -4,6 +4,12 @@ import type { DownloadPlan, ResourceFetch, ResourceGrant } from './model.ts';
 const CACHE_LIMIT = 32 * 1024 * 1024;
 const MAX_READ = 64 * 1024 * 1024;
 const RESPONSE_BYTES = 256 * 1024;
+const RETRY_DELAYS = [100, 300];
+function transientReadFailure(error: unknown): boolean {
+  return error instanceof TypeError || (error instanceof Error || error instanceof DOMException) &&
+    (error.name === 'NetworkError' || ['download-network-error', 'download-timeout', 'download-worker-fetch-failed'].includes(error.message) ||
+      /^download-media-http-(?:408|429|5\d\d)$/.test(error.message));
+}
 export interface ReadOptions { readWindowBytes?: number; prefetch?: boolean; }
 export interface ReadMetrics {
   cachedBytes: number; maximumCachedBytes: number; inFlightBytes: number; maximumInFlightBytes: number;
@@ -223,19 +229,47 @@ export class RemuxReadCache {
   }
   private async load(read: Read): Promise<Block> {
     const signal = AbortSignal.any([this.signal, this.lifetime.signal, read.controller.signal]);
+    try {
+      const requestStart = this.completeObjects.has(read.grant.url) ? 0 : read.start;
+      const requestEnd = requestStart !== read.start ? this.window - 1 : this.bounds(read.grant, read.start).end;
+      for (let attempt = 0; ; attempt++) {
+        try { return await this.loadAttempt(read, signal, requestStart, requestEnd); }
+        catch (error) {
+          signal.throwIfAborted(); this.check();
+          const status = error instanceof Error && /^download-(?:media-http-|http:)(\d{3})$/.exec(error.message);
+          const failure = status ? new Error(`download-media-http-${status[1]}`) : error;
+          if (!transientReadFailure(failure)) throw failure;
+          const delay = RETRY_DELAYS[attempt];
+          if (delay === undefined) throw new Error('download-media-read-failed');
+          // The attempt has settled its body and staging; keep its owned slot during backoff.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try { await this.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, delay); }), signal); }
+          finally { clearTimeout(timer); }
+        }
+      }
+    } catch (error) {
+      if (!read.controller.signal.aborted && !this.disposed && !this.error) {
+        this.error = error; this.lifetime.abort(error); this.stopQueued(error);
+      }
+      throw error;
+    } finally {
+      this.metrics.active--; if (read.speculative) this.metrics.speculative--;
+      this.pending.delete(read.key); this.pump();
+    }
+  }
+  private async loadAttempt(read: Read, signal: AbortSignal, requestStart: number, requestEnd: number): Promise<Block> {
     let response: Response | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let cancellation: Promise<void> | undefined;
     let allocated = 0, releaseAllocation: (() => void) | undefined;
     try {
       signal.throwIfAborted();
-      const requestStart = this.completeObjects.has(read.grant.url) ? 0 : read.start;
-      const requestEnd = requestStart !== read.start ? this.window - 1 : this.bounds(read.grant, read.start).end;
       const headers = new Headers(read.init?.headers); headers.set('Range', `bytes=${requestStart}-${requestEnd}`);
       this.metrics.requests++;
       const fetcher = this.fetcher; // Native fetch cannot receive the cache as its receiver.
       response = await fetcher(read.grant.url, { ...read.init, headers, signal });
       signal.throwIfAborted(); this.check();
-      if (!response.ok || !response.body) throw new Error('Media response failed');
+      if (!response.ok) throw new Error(`download-media-http-${response.status}`);
+      if (!response.body) throw new Error('Media response failed');
       if (response.headers.has('Content-Encoding')) throw new Error('Encoded media range is unsupported');
       let first = 0, last: number, total: number;
       if (response.status === 206) {
@@ -297,16 +331,11 @@ export class RemuxReadCache {
       if (!selected) throw new Error('Media response does not cover requested range');
       return selected;
     } catch (error) {
-      if (!read.controller.signal.aborted && !this.disposed && !this.error) {
-        this.error = error; this.lifetime.abort(error); this.stopQueued(error);
-      }
       if (reader) { cancellation ??= reader.cancel().catch(() => {}); await cancellation; reader.releaseLock(); }
       else if (response?.body && !response.body.locked) await response.body.cancel().catch(() => {});
       throw error;
     } finally {
       this.metrics.inFlightBytes -= allocated; releaseAllocation?.();
-      this.metrics.active--; if (read.speculative) this.metrics.speculative--;
-      this.pending.delete(read.key); this.pump();
     }
   }
   private stopQueued(error: unknown) {

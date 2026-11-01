@@ -81,7 +81,7 @@ for (const terminal of ['complete', 'failed']) {
   // Replace only the expensive media engine. Worker lifecycle and OPFS setup remain real.
   globals[fixtureKey] = async (_plan, options) => {
    options.onProgress!(packet(1)); options.onProgress!(packet(1000, 5000, 7.25));
-   if (terminal === 'failed') throw new Error('fixture remux failure');
+   if (terminal === 'failed') throw new Error('download-media-read-failed');
    return { bytes: 5000, duration: 7.25, video: { codec: 'avc', width: 1280, height: 720 }, audio: { codec: 'aac', channels: 2, sampleRate: 48000 } };
   };
   const hooks = registerHooks({ load(url, context, nextLoad) {
@@ -101,6 +101,7 @@ for (const terminal of ['complete', 'failed']) {
    await finished;
    assert.deepEqual(messages.map(message => message.type), ['progress', 'progress', terminal]);
    assert.deepEqual(messages[1].progress, packet(1000, 5000, 7.25));
+   if(terminal==='failed')assert.equal((messages.at(-1) as unknown as {error:string}).error,'download-media-read-failed');
    t.mock.timers.tick(1000);
    assert.equal(messages.filter(message => message.type === 'progress').length, 2);
   } finally {

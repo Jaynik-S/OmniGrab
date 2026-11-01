@@ -500,3 +500,15 @@ test('a refreshed page starts with no failed rows and a fresh intent after previ
  button.click();await new Promise(r=>setImmediate(r));
  assert.equal(requests.length,2);assert.notEqual(requests[1]!.requestId,oldId);assert.equal(requests[1]!.epoch,2);
 });
+
+test('Retry follows actual cleanup ownership, preserving the processing cause and recovering a settled legacy diagnostic',()=>{
+ const {source,tab,record}=repeatSource();const {target}=render([source]);
+ const failed=record('failed-request','failed');failed.failure={code:'download-media-read-failed',message:'A media segment could not be read after three attempts.'};
+ failed.tempFile='failed.mp4';
+ const options={jobs:[failed],start:async()=>{throw Error('unused');},retry:async()=>{throw Error('unused');}};
+ const refresh=()=>renderSnapshot(target,{tab,revision:1},()=>{},options);
+ refresh();assert.equal(target.querySelector<HTMLButtonElement>('.download-retry')!.disabled,true);
+ assert.match(target.textContent!,/A media segment could not be read/);
+ delete failed.tempFile;failed.failure={code:'download-cleanup-pending',message:'Old cleanup diagnostic.'};refresh();
+ assert.equal(target.querySelector<HTMLButtonElement>('.download-retry')!.disabled,false,'released resources cannot leave Retry permanently disabled');
+});

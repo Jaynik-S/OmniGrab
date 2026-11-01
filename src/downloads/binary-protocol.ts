@@ -130,7 +130,10 @@ export function produceBinary(request: BinaryRequest, options: { fetcher: typeof
     } catch (error) {
       controller.abort(error);
       try { if (cancellation) await cancellation; else if (reader) await reader.cancel(error); else await response?.body?.cancel(error); } catch { /* Fetch may already have errored. */ }
-      options.send({ type: 'error', ...base, error: String(error instanceof Error ? error.message : error).slice(0, 1000) });
+      // Error subclasses are lost by Chrome messaging; retain network retry identity explicitly.
+      const message = error instanceof TypeError || error instanceof DOMException && error.name === 'NetworkError' ?
+        'download-network-error' : String(error instanceof Error ? error.message : error).slice(0, 1000);
+      options.send({ type: 'error', ...base, error: message });
     } finally { clearTimeout(total); clearTimeout(idle); if (held) queue(-held); reader?.releaseLock(); }
   })();
   return { settled, abort: () => controller.abort(new Error('download-aborted')), ack: (sequence, offset) => { if (!wanted || sequence !== wanted.sequence || offset !== wanted.offset) { controller.abort(new Error('download-ack-invalid')); return; } wanted = undefined; const next = wake; wake = undefined; next?.(); } };
