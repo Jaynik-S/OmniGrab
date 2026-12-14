@@ -1,3 +1,4 @@
+import { mediaPath } from '../core/classify.ts';
 import type { Observation } from '../core/model.ts';
 
 export type CollectedObservation = Omit<Observation, 'tabId' | 'frameId' | 'documentId' | 'epoch' | 'observedAt'>;
@@ -98,7 +99,7 @@ export function collectResources(entries: Iterable<ResourceEntry>, pageUrl: stri
     if (!url) continue;
     const pathname = new URL(url).pathname;
     if (/\.(?:m4s|ts|vtt|srt|key)$/i.test(pathname)) continue;
-    if (!/\.(?:mp4|m4v|mov|webm|ogv|ogg|mp3|m4a|aac|wav|flac|m3u8|mpd)$/i.test(pathname)
+    if (!mediaPath(pathname)
       && entry.initiatorType !== 'video' && entry.initiatorType !== 'audio') continue;
     found.set(url, { url, method: 'resource', pageUrl });
   }

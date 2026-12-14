@@ -1,0 +1,73 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { classify } from '../src/core/classify.ts';
+import { emptySnapshot, ingest, navigate } from '../src/core/reducer.ts';
+import type { Observation } from '../src/core/model.ts';
+import { RequestTracker } from '../src/background/network.ts';
+import { ManifestProbe } from '../src/background/manifest-probe.ts';
+import { DetectionStore } from '../src/background/store.ts';
+
+const start = () => navigate(emptySnapshot(), 1, 'https://example.org/', 1, 'doc');
+const observe = (path: string, mime = 'text/plain', more: Partial<Observation> = {}): Observation => ({
+  url: 'https://cdn.test/' + path, mime, method: 'network', tabId: 1, frameId: 0, documentId: 'doc', statusCode: 200, ...more,
+});
+
+test('manifest URL signals select a parser without rewriting the playable URL or confirming it', () => {
+  for (const [path, kind] of [
+    ['watch?format=hls&sig=a%2Bb', 'hls'], ['x?file=clips%2Fabc%2Em3u8', 'hls'], ['api/playlist/master/5', 'hls'],
+    ['hls/7/index', 'hls'], ['stream?format=mpd', 'dash'], ['player?src=movie.mpd', 'dash'],
+  ]) {
+    const o = observe(path);
+    const { state, probe } = ingest(start(), o);
+    assert.equal(probe?.kind, kind, path);
+    assert.equal(probe?.url, o.url);
+    assert.equal(state.tabs[1].media[o.url].status, 'observed');
+  }
+  for (const path of ['hls.js', 'hls/segment.ts', 'hls/001.m4s', 'hls/secret.key', 'hls/poster.png', 'hls/sub.vtt', 'x?token=hls', 'dashboard', 'hls.js.map'])
+    assert.equal(classify(observe(path)), undefined, path);
+  assert.equal(classify(observe('hls/video.mp4', 'video/mp4'))?.kind, 'direct');
+  assert.equal(classify(observe('hls/index', 'application/json')), undefined);
+});
+
+test('real response format resolves conflicting hints, without changing parsed ownership on replay', async () => {
+  for (const [path, text, expected] of [
+    ['video.mpd', '#EXTM3U\n#EXTINF:9,\nseg.ts\n#EXT-X-ENDLIST', 'hls'],
+    ['master.m3u8', '<MPD><Period><AdaptationSet contentType="video"><Representation id="v"><BaseURL>video.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>', 'dash'],
+  ]) {
+    const o = observe(path);
+    const { state, probe } = ingest(start(), o);
+    const store = new DetectionStore({ load: async () => state, save: async () => {} });
+    await new ManifestProbe(store, async () => new Response(text)).enqueue(probe!);
+    const item = ingest(await store.read(), o).state.tabs[1].media[o.url];
+    assert.equal(item.status, 'confirmed');
+    assert.equal(item.type, expected);
+  }
+});
+
+test('only strong response evidence confirms files, excluding empty replies and fragmented streams', () => {
+  for (const mime of ['application/mpegurl', 'application/x-mpegURL', 'video/x-mpegurl', 'audio/vnd.apple.mpegurl'])
+    assert.equal(classify(observe('opaque', mime))?.kind, 'hls');
+  assert.equal(classify(observe('opaque', 'video/vnd.mpeg.dash.mpd'))?.kind, 'dash');
+  assert.equal(classify(observe('opaque', 'application/mp4'))?.status, 'confirmed');
+  for (const o of [observe('movie.mp4', 'video/mp4', { bytes: 0 }), observe('movie.mp4', 'video/mp4', { statusCode: 204 }),
+    observe('part-0001.mp4', 'video/mp4'), observe('chunk-stream0-00001.mp4', 'video/mp4'),
+    observe('foo', 'video/iso.segment'), observe('foo', 'audio/iso.segment')]) assert.notEqual(classify(o)?.status, 'confirmed', o.url);
+  assert.equal(classify(observe('part-0001.mp4', 'video/mp4', { method: 'dom', role: 'current', height: 10, width: 10 }))?.status, 'confirmed');
+});
+
+test('response headers yield safe filenames and exact totals, never cookies or partial lengths', async () => {
+  const tracker = new RequestTracker();
+  const id = { requestId: 'r', tabId: 1, frameId: 0 };
+  for (const disposition of ["attachment; filename*=UTF-8''Flower%20Movie.mp4", 'inline; filename="Flower Movie.mp4"']) {
+    tracker.start(id, Promise.resolve({ epoch: 1, pageUrl: 'https://example.org' }));
+    const o = await tracker.response({ ...id, statusCode: 206, url: 'https://example.org/download', responseHeaders: [
+      { name: 'Content-Type', value: 'application/octet-stream' }, { name: 'Content-Disposition', value: disposition },
+      { name: 'Content-Range', value: 'bytes 0-99/*' }, { name: 'Content-Length', value: '100' }, { name: 'Set-Cookie', value: 'secret' },
+    ] });
+    assert.equal(o?.filename, 'Flower Movie.mp4');
+    assert.equal(o?.bytes, undefined);
+    assert.equal(classify(o!)?.status, 'confirmed');
+    assert.equal(classify({ ...o!, mime: 'text/html' }), undefined);
+    assert.equal(JSON.stringify(o).includes('secret'), false);
+  }
+});

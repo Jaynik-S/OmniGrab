@@ -48,6 +48,8 @@ export interface Observation {
   pageUrl?: string;
   title?: string;
   mime?: string;
+  requestType?: string;
+  filename?: string;
   statusCode?: number;
   bytes?: number;
   width?: number;
