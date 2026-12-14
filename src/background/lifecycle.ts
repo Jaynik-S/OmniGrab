@@ -73,21 +73,25 @@ export class DocumentLifecycle {
     }
   }
 
-  committed(tabId: number, frameId: number): { pending: boolean } | undefined {
+  redirect(tabId: number, frameId: number, from: string, to: string): void {
+    const tab = this.tabs.get(tabId);
+    const navigation = frameId === 0 ? tab : tab?.frames.get(frameId);
+    if (navigation?.pending && navigation.url === from) navigation.url = to;
+  }
+
+  committed(tabId: number, frameId: number): boolean {
     const tab = this.tab(tabId, true);
-    if (!tab) return;
+    if (!tab) return false;
     if (frameId === 0) {
-      const pending = tab.pending;
       tab.token = ++this.next; tab.pending = false; tab.closed = false;
       tab.frames.clear(); tab.unknownFramesBlocked = false;
-      return { pending };
+      return true;
     }
-    if (tab.closed || tab.pending) return;
+    if (tab.closed || tab.pending) return false;
     const frame = this.frame(tab, frameId, true);
-    if (!frame) return;
-    const pending = frame.pending;
+    if (!frame) return false;
     frame.token = ++this.next; frame.pending = false;
-    return { pending };
+    return true;
   }
 
   failed(tabId: number, frameId: number, url?: string): boolean {

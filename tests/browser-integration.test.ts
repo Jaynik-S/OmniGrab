@@ -25,7 +25,7 @@ async function background(downloadState?: DownloadState) {
     onBeforeNavigate: event(), onCommitted: event(), onHistoryStateUpdated: event(), onErrorOccurred: event(),
     getFrame: (details: { tabId: number; frameId: number }) => getFrame(details),
   };
-  const network = { onBeforeRequest: event(), onResponseStarted: event(), onErrorOccurred: event(), onCompleted: event() };
+  const network = { onBeforeRequest: event(), onBeforeRedirect: event(), onResponseStarted: event(), onErrorOccurred: event(), onCompleted: event() };
   const onMessage = event();
   const onRemoved = event();
   const chromeMock = {
@@ -236,6 +236,49 @@ test('content validated before navigation cannot write stale evidence from the s
   saving.resolve();
   await observing; await bg.snapshot();
   assert.equal(written.some(snapshot => !!snapshot.tabs[1]?.media['https://cdn.test/stale.mp4']), false);
+});
+
+for (const frameId of [0, 7]) {
+  test(`an aborted navigation in frame ${frameId} preserves all committed media and rejects in-flight observations`, async () => {
+    const bg = await background();
+    bg.commit(); bg.commit('child-old', 7);
+    await bg.observe('https://cdn.test/top.mp4');
+    await bg.observe('https://cdn.test/child.mp4', 'child-old', 7);
+    const before = await bg.snapshot();
+    const documentId = frameId === 0 ? 'top-old' : 'child-old';
+    bg.request('late', documentId, frameId);
+    const nav = { tabId: 1, frameId, url: 'https://page.test/go', timeStamp: 2 };
+    bg.navigation.onBeforeNavigate.fire(nav);
+    bg.network.onBeforeRedirect.fire({ ...nav, redirectUrl: 'https://page.test/redirected' });
+    assert.equal((await bg.observe('https://cdn.test/pending.mp4', documentId, frameId)).ignored, 'navigation-pending');
+    bg.navigation.onErrorOccurred.fire({ ...nav, url: 'https://page.test/redirected', error: 'net::ERR_ABORTED', timeStamp: 3 });
+    bg.respond('late', documentId, frameId);
+    assert.deepEqual(await bg.snapshot(), before);
+    assert.equal((await bg.observe('https://cdn.test/current.mp4', documentId, frameId)).ok, true);
+    assert.ok((await bg.snapshot())!.media['https://cdn.test/current.mp4']);
+  });
+}
+
+test('a redirected commit replaces the previous document exactly once and fences stale manifest completions', async t => {
+  const bg = await background();
+  const body = deferred<Response>();
+  let started = false;
+  t.mock.method(globalThis, 'fetch', async () => { started = true; return body.promise; });
+  bg.commit();
+  await bg.observe('https://cdn.test/late.m3u8');
+  const before = (await bg.snapshot())!;
+  assert.equal(started, true);
+  const nav = { tabId: 1, frameId: 0, url: 'https://page.test/go', timeStamp: 2 };
+  bg.navigation.onBeforeNavigate.fire(nav);
+  const url = 'https://page.test/redirected';
+  bg.network.onBeforeRedirect.fire({ ...nav, redirectUrl: url });
+  bg.navigation.onCommitted.fire({ ...nav, url, documentId: 'top-new', timeStamp: 3 });
+  body.resolve(new Response('#EXTM3U\n#EXTINF:1,\npart.ts\n#EXT-X-ENDLIST\n'));
+  const tab = (await bg.snapshot())!;
+  assert.equal(tab.epoch, before.epoch + 1);
+  assert.equal(tab.documentId, 'top-new');
+  assert.equal(tab.url, url);
+  assert.deepEqual(tab.media, {});
 });
 
 test('aborted iframe navigation restores the surviving document binding', async () => {

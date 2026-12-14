@@ -48,17 +48,18 @@ async function accept(observations: Observation[], token: LifecycleToken | undef
 
 // Register all event listeners synchronously. Restoration is serialized inside the store.
 chrome.webNavigation.onBeforeNavigate.addListener(details => {
+  // Fence work immediately, but keep the last committed document until Chrome replaces it.
   lifecycle.before(details.tabId, details.frameId, details.url);
-  if (details.frameId === 0) void store.dispatch(s => navigate(s, details.tabId, details.url, Date.now())).catch(report);
-  else void store.dispatch(s => bindDocument(s, details.tabId, details.frameId, `pending:${details.timeStamp}`)).catch(report);
 });
+chrome.webRequest.onBeforeRedirect.addListener(details => {
+  lifecycle.redirect(details.tabId, details.frameId, details.url, details.redirectUrl);
+}, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame', 'sub_frame'] });
 chrome.webNavigation.onCommitted.addListener(details => {
-  const committed = lifecycle.committed(details.tabId, details.frameId);
-  if (!committed) return;
-  void store.dispatch(s => {
-    if (details.frameId === 0 && (!committed.pending || !s.tabs[details.tabId])) s = navigate(s, details.tabId, details.url, Date.now());
-    return bindDocument(s, details.tabId, details.frameId, details.documentId, details.url);
-  }).then(async () => {
+  if (!lifecycle.committed(details.tabId, details.frameId)) return;
+  void store.dispatch(s => details.frameId === 0
+    ? navigate(s, details.tabId, details.url, Date.now(), details.documentId)
+    : bindDocument(s, details.tabId, details.frameId, details.documentId, details.url)
+  ).then(async () => {
     if (details.frameId === 0) await downloads.reconcile();
     await probes.recover();
   }).catch(report);
@@ -82,11 +83,22 @@ chrome.webNavigation.onHistoryStateUpdated.addListener(details => {
 chrome.webNavigation.onErrorOccurred.addListener(details => {
   if (!lifecycle.failed(details.tabId, details.frameId, details.url)) return;
   const token = lifecycle.capture(details.tabId, details.frameId);
-  void chrome.webNavigation.getFrame({ tabId: details.tabId, frameId: details.frameId }).then(frame => {
-    if (!frame?.documentId || !lifecycle.current(token)) return;
-    return store.dispatch(s => lifecycle.current(token)
-      ? bindDocument(s, details.tabId, details.frameId, frame.documentId, frame.url) : s);
-  }).then(() => probes.recover()).catch(report);
+  const { tabId, frameId } = details;
+  void chrome.webNavigation.getFrame({ tabId, frameId }).then(async frame => {
+    if (!frame?.documentId || !lifecycle.current(token) || frame.documentLifecycle && frame.documentLifecycle !== 'active') return;
+    await store.dispatch(s => {
+      if (!lifecycle.current(token) || s.tabs[tabId]?.documents[frameId] === frame.documentId) return s;
+      return frameId === 0 ? navigate(s, tabId, frame.url, Date.now(), frame.documentId)
+        : bindDocument(s, tabId, frameId, frame.documentId, frame.url);
+    });
+    if (!lifecycle.current(token)) return;
+    // DOM/resource notifications may have arrived while the navigation fence was up.
+    const target = frameId === 0 ? {} : { frameId, documentId: frame.documentId };
+    await Promise.all([
+      chrome.tabs.sendMessage(tabId, { type: 'rescan' }, target).catch(() => undefined),
+      probes.recover(),
+    ]);
+  }).catch(report);
 });
 chrome.tabs.onRemoved.addListener(tabId => {
   lifecycle.removed(tabId);
