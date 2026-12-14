@@ -1,3 +1,4 @@
+import { serveDiscovery } from './discovery.mjs';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -44,6 +45,7 @@ export async function startFixtures() {
   const handler = (req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
     res.setHeader('Access-Control-Allow-Origin', '*');
+    if (url.pathname.startsWith('/discovery/')) return serveDiscovery(url, res, media.get('mp4'), hlsAssets);
     if (url.pathname === '/frame-never-commits') {
       const timer = setTimeout(() => { if (!res.destroyed) { res.statusCode = 204; res.end(); } }, 5000);
       res.on('close', () => clearTimeout(timer));
