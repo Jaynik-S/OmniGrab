@@ -74,6 +74,10 @@ export async function startFixtures() {
       if (hlsAssets.files.has(name)) { res.setHeader('Content-Type', 'video/mp4'); res.end(hlsAssets.files.get(name)); return; }
       res.statusCode = 404; res.end('Order fixture resource unavailable'); return;
     }
+    if (url.pathname === '/unavailable-master.m3u8') {
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=960x540\nmissing-child.m3u8\n'); return;
+    }
     if (url.pathname === '/master-only.m3u8') {
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.end('#EXTM3U\n' + [[8, 6221600, '1920x1080', 'fhd'], [0, 2149280, '1280x720', 'hd'], [6, 836280, '848x480', 'hq'], [4, 460560, '512x288', ''], [2, 246440, '320x184', 'ld']].map(([index, bandwidth, size, quality]) => `#EXT-X-STREAM-INF:BANDWIDTH=${bandwidth},RESOLUTION=${size}\nhttps://test-streams.mux.dev/x36xhzz/url_${index}/193039199_mp4_h264_aac_${quality ? `${quality}_` : ''}7.m3u8\n`).join(''));

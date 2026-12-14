@@ -319,8 +319,11 @@ try {
     { id: 'multiple', category: 'multiple independent videos', url: `${fixture.pageOrigin}/multiple`, expected: [`${fixture.mediaOrigin}/media/first.mp4`, `${fixture.mediaOrigin}/media/second.webm`] },
     { id: 'no-video', category: 'no video negative', url: `${fixture.pageOrigin}/no-video`, expected: [] },
     { id: 'mime-negative', category: 'misleading .mp4 with HTML MIME', url: `${fixture.pageOrigin}/mime-negative`, expected: [] },
-    { id: 'hls-master-only', category: 'master-only HLS live-state regression', regressionOnly: true, url: `${fixture.pageOrigin}/master-only`, expected: [`${fixture.pageOrigin}/master-only.m3u8`], expectedVideoVariants: 5, expectUnknownLive: true,
+    { id: 'hls-master-only', category: 'master-only HLS live-state regression', regressionOnly: true, url: `${fixture.pageOrigin}/master-only`, expected: [`${fixture.pageOrigin}/master-only.m3u8`], expectedVideoVariants: 5, expectVod: true,
       action: page => page.getByRole('button', { name: 'Observe master' }).click() },
+    { id: 'hls-missing-child', category: 'HLS master with unavailable child', regressionOnly: true, url: fixture.pageOrigin + '/no-video',
+      expected: [fixture.pageOrigin + '/unavailable-master.m3u8'], expectedVideoVariants: 1, expectUnknownLive: true,
+      action: page => page.evaluate(async () => { await (await fetch('/unavailable-master.m3u8')).text(); }) },
     ...[
       { id: 'hls-master-child', childFirst: false, protected: false },
       { id: 'hls-child-master-inflight', childFirst: true, protected: true },
@@ -331,7 +334,7 @@ try {
         expectedOwnerStatus: settings.protected ? 'unsupported' : 'confirmed', orderedChild: true, action: (page, environment) => exerciseHlsOrder(page, control, environment) };
     } })),
   ];
-  const selected = options.cases === 'identification' ? identificationCases(fixture.pageOrigin)
+  const selected = options.cases === 'all' ? cases : options.cases === 'identification' ? identificationCases(fixture.pageOrigin)
     : options.cases === 'discovery' ? discoveryCases(fixture.pageOrigin) : options.cases ? cases.filter(test => String(options.cases).split(',').includes(test.id)) : cases.filter(test => !test.regressionOnly);
   if (!selected.length) throw new Error('--cases did not select any known case');
   for (let trial = 1; trial <= trials; trial++) for (const definition of selected) {
@@ -426,8 +429,18 @@ try {
     const kinds = { direct: ['http_playlist'], hls: ['m3u8', 'm3u8_playlist'], dash: ['mpd_playlist'] };
     const correctKind = !test.expectedKind || expectedOwner?.type === test.expectedKind;
     const originalKind = !test.expectedKind || result.final?.original.items.some(item => test.expected.includes(item.url) && kinds[test.expectedKind].includes(item.type));
-    result.status = setupFailed ? 'blocked' : !result.errors.some(error => error.type === 'behavior') && (!test.video || a.playerMetadata) && (!test.preview || a.previewIdentified) && correctKind && a.popupMatches && expectedSourcesMatched && !a.unexpectedConfirmed.length && !a.duplicatePrimaryUrls && (!test.expectedVideoVariants || videoVariants === test.expectedVideoVariants) && (!test.expectUnknownLive || a.liveStateUnknown && a.popupOmitsLiveMode) && result.popup?.expectedContextLoaded ? 'pass' : 'fail';
-    result.originalStatus = setupFailed ? 'blocked' : originalKind && result.assessment.original.expectedMatched === test.expected.length && !result.assessment.original.unexpectedConfirmed.length && !result.assessment.original.duplicatePrimaryUrls ? 'pass' : 'fail';
+    if (test.expectVod) a.enrichedVod = expectedOwner?.live === false && expectedOwner.duration > 0 &&
+      expectedOwner.childManifests?.some(child => child.status === 'confirmed') && result.popup?.text.includes('VOD');
+    const matches = (assessment, sources) => sources && !assessment.unexpectedConfirmed.length && !assessment.duplicatePrimaryUrls;
+    const passed = !result.errors.some(error => error.type === 'behavior') && result.popup?.expectedContextLoaded &&
+      matches(a, expectedSourcesMatched) && correctKind && a.popupMatches &&
+      (!test.video || a.playerMetadata) && (!test.preview || a.previewIdentified) &&
+      (!test.expectedVideoVariants || videoVariants === test.expectedVideoVariants) && (!test.expectVod || a.enrichedVod) &&
+      (!test.expectUnknownLive || a.liveStateUnknown && a.popupOmitsLiveMode);
+    const reference = result.assessment.original;
+    result.status = setupFailed ? 'blocked' : passed ? 'pass' : 'fail';
+    result.originalStatus = setupFailed || !result.final?.original ? 'blocked'
+      : originalKind && matches(reference, reference.expectedMatched === test.expected.length) ? 'pass' : 'fail';
     result.endedAt = new Date().toISOString();
     await writeFile(path.join(output, `${test.id}-${trial}.json`), JSON.stringify(result, null, 2));
     console.log(JSON.stringify({ case: test.id, trial, status: result.status, original: result.originalStatus, ours: a, timing: result.timing, errors: result.errors }));
