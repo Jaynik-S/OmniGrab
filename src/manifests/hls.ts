@@ -1,4 +1,5 @@
 import type { ManifestInfo, Variant } from '../core/model.ts';
+import { MAX_PERSISTED_STRING } from '../core/limits.ts';
 import { addReference, addVariant, checkText, positiveNumber, resolveHttp, uniqueReferences } from './shared.ts';
 
 /** Attribute lists contain quoted commas (notably CODECS and rendition names). */
@@ -35,21 +36,41 @@ export function parseHls(text: string, baseUrl: string): ManifestInfo {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map(line => line.trim());
   if (lines.shift() !== '#EXTM3U') throw new Error('Missing HLS EXTM3U header');
   const info: ManifestInfo = { type: 'hls', variants: [], childUrls: [], segmentUrls: [], protected: false };
+  const definitions = new Map<string, string>();
+  // Substitute only literal values declared by this playlist. Never inherit a
+  // parent URL's query, guess imports or recursively expand replacement text.
+  const resolve = (reference: string) => {
+    if (!reference.includes('{$')) return resolveHttp(reference, baseUrl);
+    let length = reference.length;
+    const expanded = reference.replace(/\{\$([A-Za-z0-9_-]+)\}/g, (token, name) => {
+      const value = definitions.get(name);
+      if (value === undefined) throw new Error('Unresolved HLS URL variable');
+      length += value.length - token.length;
+      if (length > MAX_PERSISTED_STRING) throw new Error('HLS URL length limit exceeded');
+      return value;
+    });
+    if (!expanded.trim()) throw new Error('Empty HLS URL');
+    return resolveHttp(expanded, baseUrl);
+  };
+  const hasStreams = lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'));
+  let variantIndex = 0;
   let stream: Record<string, string> | undefined;
   let segmentDuration: number | undefined;
   let duration = 0;
+  let trailingParts = 0;
   let media = false;
   let master = false;
   for (const line of lines) {
     if (!line) continue;
     if (!line.startsWith('#')) {
-      const url = resolveHttp(line, baseUrl);
+      const url = resolve(line);
       if (stream) {
-        addVariant(info, streamVariant(stream, url, info.variants.length));
+        addVariant(info, streamVariant(stream, url, variantIndex++));
         stream = undefined;
       } else if (segmentDuration !== undefined) {
         addReference(info.segmentUrls, url);
         duration += segmentDuration;
+        trailingParts = 0; // The complete segment replaces its preceding partials.
         if (!Number.isFinite(duration)) throw new Error('Invalid HLS total duration');
         segmentDuration = undefined;
       } else throw new Error('HLS URI without stream or segment descriptor');
@@ -58,7 +79,14 @@ export function parseHls(text: string, baseUrl: string): ManifestInfo {
     const colon = line.indexOf(':');
     const tag = colon < 0 ? line : line.slice(0, colon);
     const value = colon < 0 ? '' : line.slice(colon + 1);
-    if (tag === '#EXT-X-STREAM-INF') {
+    if (tag === '#EXT-X-DEFINE') {
+      const attrs = attributes(value);
+      if (attrs.NAME !== undefined) {
+        if (!/^[A-Za-z0-9_-]+$/.test(attrs.NAME) || attrs.VALUE === undefined || definitions.has(attrs.NAME))
+          throw new Error('Invalid HLS variable definition');
+        definitions.set(attrs.NAME, attrs.VALUE);
+      }
+    } else if (tag === '#EXT-X-STREAM-INF') {
       if (stream || segmentDuration !== undefined) throw new Error('Missing HLS URI');
       stream = attributes(value);
       master = true;
@@ -69,24 +97,31 @@ export function parseHls(text: string, baseUrl: string): ManifestInfo {
       const kind = attrs.TYPE === 'AUDIO' ? 'audio' : attrs.TYPE === 'SUBTITLES' ? 'subtitles' : undefined;
       if (kind) {
         if (kind === 'subtitles' && !attrs.URI) throw new Error('Missing HLS subtitle URI');
-        addVariant(info, { id: `hls:${info.variants.length}`, kind, group: attrs['GROUP-ID'], language: attrs.LANGUAGE, url: attrs.URI ? resolveHttp(attrs.URI, baseUrl) : undefined });
-      }
+        addVariant(info, { id: `hls:${variantIndex++}`, kind, group: attrs['GROUP-ID'], language: attrs.LANGUAGE, url: attrs.URI ? resolve(attrs.URI) : undefined });
+      } else if (attrs.TYPE === 'VIDEO' && attrs.URI) addReference(info.childUrls, resolve(attrs.URI));
     } else if (tag === '#EXT-X-I-FRAME-STREAM-INF') {
       master = true;
       const attrs = attributes(value);
       if (!attrs.URI) throw new Error('Missing HLS I-frame URI');
-      addVariant(info, streamVariant(attrs, resolveHttp(attrs.URI, baseUrl), info.variants.length));
+      // Keep the relationship and source ordinal, but never offer a scrub
+      // preview as a complete quality or probe it ahead of a playable stream.
+      const url = resolve(attrs.URI);
+      const preview = streamVariant(attrs, url, variantIndex++);
+      addReference(info.childUrls, url);
+      if (!hasStreams) addVariant(info, { ...preview, kind: undefined, url: undefined });
     } else if (tag === '#EXTINF') {
       if (stream || segmentDuration !== undefined) throw new Error('Missing HLS URI');
       const raw = value.split(',')[0];
       segmentDuration = Number(raw);
       if (!/^\d+(?:\.\d+)?$/.test(raw) || !Number.isFinite(segmentDuration)) throw new Error('Invalid HLS segment duration');
       media = true;
-    } else if (tag === '#EXT-X-MAP' || tag === '#EXT-X-PART') {
+    } else if (tag === '#EXT-X-MAP' || tag === '#EXT-X-PART' || tag === '#EXT-X-PRELOAD-HINT') {
       media = true;
       const attrs = attributes(value);
       if (!attrs.URI) throw new Error('Missing HLS segment URI');
-      addReference(info.segmentUrls, resolveHttp(attrs.URI, baseUrl));
+      if (tag === '#EXT-X-PART') trailingParts += positiveNumber(attrs.DURATION, 'HLS part duration') ?? 0;
+      if (tag !== '#EXT-X-PRELOAD-HINT' || attrs.TYPE === 'PART' || attrs.TYPE === 'MAP')
+        addReference(info.segmentUrls, resolve(attrs.URI));
     } else if (tag === '#EXT-X-KEY' || tag === '#EXT-X-SESSION-KEY') {
       const attrs = attributes(value);
       if (!attrs.METHOD) throw new Error('Missing HLS protection method');
@@ -111,6 +146,7 @@ export function parseHls(text: string, baseUrl: string): ManifestInfo {
   }
   if (stream || segmentDuration !== undefined) throw new Error('Missing HLS URI');
   if (!master && !media) throw new Error('Unsupported empty HLS playlist');
-  if (media) { info.duration = duration; info.live ??= true; }
+  if (!Number.isFinite(duration + trailingParts)) throw new Error('Invalid HLS total duration');
+  if (media) { info.duration = duration + trailingParts; info.live ??= true; }
   return uniqueReferences(info);
 }

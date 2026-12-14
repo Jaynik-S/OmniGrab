@@ -5,6 +5,7 @@ import { boundedManifestValues, MAX_REFERENCE_CHARS, persistedText } from '../co
 export const MAX_VARIANTS = 20;
 const MAX_REFERENCES = 10_000;
 const referenceSizes = new WeakMap<string[], number>();
+const patternKeys = new WeakMap<SegmentPattern[], Set<string>>();
 
 export function checkText(text: string): void {
   if (typeof text !== 'string' || !text.trim()) throw new Error('Empty manifest');
@@ -36,16 +37,21 @@ export function addReference(target: string[], url: string): void {
 export function addSegmentPattern(info: ManifestInfo, pattern: SegmentPattern): void {
   if (!validSegmentPattern(pattern)) throw new Error('Invalid DASH template pattern or URL limit');
   const patterns = info.segmentPatterns ??= [];
+  let keys = patternKeys.get(patterns);
+  if (!keys) {
+    keys = new Set(patterns.map(segmentPatternKey));
+    patternKeys.set(patterns, keys);
+  }
   const key = segmentPatternKey(pattern);
-  if (patterns.some(previous => segmentPatternKey(previous) === key)) return;
+  if (keys.has(key)) return;
   if (patterns.length >= MAX_SEGMENT_PATTERNS) throw new Error('Manifest segment pattern limit exceeded');
+  keys.add(key);
   patterns.push(pattern);
 }
 
 export function addVariant(info: ManifestInfo, variant: Variant): void {
   if (!boundedManifestValues(variant)) throw new Error('Manifest variant value length limit exceeded');
   if (variant.url) addReference(info.childUrls, variant.url);
-  variant.id = `${info.type}:${info.variants.length + (info.truncated ?? 0)}`;
   if (info.variants.length < MAX_VARIANTS) info.variants.push(variant);
   else {
     info.truncated = (info.truncated ?? 0) + 1;

@@ -165,10 +165,13 @@ test('a shared redirected video/audio playlist retains the actual final URL for 
 test('automatic selection chooses the highest normal video instead of a higher I-frame rendition', async () => {
   const text = '#EXTM3U\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=9000,RESOLUTION=3840x2160,URI="iframe.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1280x720\n720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000,RESOLUTION=1920x1080\n1080.m3u8';
   const selection = selectDownload(fixture(text), { ...request, variantId: undefined });
+  assert.equal(selection.videoUrl, 'https://media.test/1080.m3u8');
   const plan = await resolveDownloadPlan(selection, fetcher({ [source]: text, 'https://media.test/1080.m3u8': media }), new AbortController().signal);
   assert.equal(plan.selection.videoUrl, 'https://media.test/1080.m3u8');
   assert.equal(plan.selection.width, 1920); assert.equal(plan.selection.height, 1080);
-  const explicit = selectDownload(fixture(text), { ...request, variantId: 'hls:0' });
+  assert.throws(() => selectDownload(fixture(text), { ...request, variantId: 'hls:0' }), /rendition/i);
+  // A selection from an older snapshot must still fail when the planner refreshes the source.
+  const explicit = { ...selection, videoUrl: 'https://media.test/iframe.m3u8', requestedVariantId: 'hls:0', width: 3840, height: 2160 };
   await assert.rejects(resolveDownloadPlan(explicit, fetcher({ [source]: text }), new AbortController().signal), /rendition/i);
 });
 
