@@ -44,7 +44,7 @@ function renderItem(document: Document, item: MediaItem, title: string | undefin
   const article = node(document, 'article', undefined, 'media');
   article.dataset.sourceKey = item.id;
   const heading = node(document, 'div', undefined, 'row');
-  const protocol = item.type === 'hls' || item.type === 'dash' ? item.type.toUpperCase() : item.type === 'blob' ? 'Local blob' : item.type;
+  const protocol = item.type === 'hls' || item.type === 'dash' ? item.type.toUpperCase() : item.type === 'blob' ? 'Local blob' : item.type === 'unknown' ? 'Page declaration' : item.type;
   heading.append(node(document, 'h3', item.filename || item.title || title || 'Media source'), node(document, 'span', `${protocol} · ${item.status}`, 'status'));
   article.append(heading);
   const details = metadata(item);

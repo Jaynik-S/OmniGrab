@@ -134,11 +134,12 @@ chrome.webRequest.onCompleted.addListener(details => requests.finish(details.req
 function claims(value: unknown): Partial<Observation> | undefined {
   if (!value || typeof value !== 'object') return;
   const raw = value as Record<string, unknown>;
-  if (typeof raw.url !== 'string' || raw.url.length > 16384 || !['dom', 'resource'].includes(String(raw.method))) return;
+  if (typeof raw.url !== 'string' || raw.url.length > 16384 || raw.method !== 'dom' && raw.method !== 'resource' && raw.method !== 'adapter') return;
   const clean: Record<string, unknown> = { url: raw.url, method: raw.method };
   for (const [name, limit] of [['mime', 256], ['title', 512], ['poster', 16384], ['elementId', 128]] as const) {
     if (typeof raw[name] === 'string' && (name !== 'poster' || raw[name].length <= limit)) clean[name] = raw[name].slice(0, limit);
   }
+  if (raw.method === 'adapter') return { url: raw.url, method: 'adapter', title: clean.title as string | undefined };
   for (const name of ['width', 'height', 'duration'] as const) if (typeof raw[name] === 'number' && Number.isFinite(raw[name]) && raw[name] >= 0) clean[name] = raw[name];
   if (raw.method === 'dom' && raw.audioElement === true) clean.audioElement = true;
   if (raw.role === 'current' || raw.role === 'alternative') clean.role = raw.role;

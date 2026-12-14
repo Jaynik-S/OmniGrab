@@ -425,6 +425,7 @@ try {
     a.popupMatches = visible.length === expectedRows.length && expectedRows.every(url => visible.includes(url));
     if (test.audio) a.popupMatches &&= result.popup?.audioSources.length === 1 && result.popup.audioSources[0] === test.expected[0];
     if (test.video) a.playerMetadata = expectedOwner?.width === 960 && expectedOwner?.height === 540;
+    if (test.declared) a.titleMatched = result.popup?.text.includes('Flower in bloom') && expectedOwner?.methods.includes('adapter');
     if (test.preview) a.previewIdentified = result.final?.ours.items.some(item => item.reason === 'preview-only');
     const kinds = { direct: ['http_playlist'], hls: ['m3u8', 'm3u8_playlist'], dash: ['mpd_playlist'] };
     const correctKind = !test.expectedKind || expectedOwner?.type === test.expectedKind;
@@ -434,7 +435,7 @@ try {
     const matches = (assessment, sources) => sources && !assessment.unexpectedConfirmed.length && !assessment.duplicatePrimaryUrls;
     const passed = !result.errors.some(error => error.type === 'behavior') && result.popup?.expectedContextLoaded &&
       matches(a, expectedSourcesMatched) && correctKind && a.popupMatches &&
-      (!test.video || a.playerMetadata) && (!test.preview || a.previewIdentified) &&
+      (!test.declared || a.titleMatched) && (!test.video || a.playerMetadata) && (!test.preview || a.previewIdentified) &&
       (!test.expectedVideoVariants || videoVariants === test.expectedVideoVariants) && (!test.expectVod || a.enrichedVod) &&
       (!test.expectUnknownLive || a.liveStateUnknown && a.popupOmitsLiveMode);
     const reference = result.assessment.original;

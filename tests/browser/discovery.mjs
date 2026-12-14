@@ -44,6 +44,7 @@ export function discoveryCases(origin) {
 export function identificationCases(origin) {
   const prefix = origin + '/discovery/';
   return [
+    { id: 'structured-video', expected: [prefix + 'movie.mp4'], video: 'movie.mp4', declared: true },
     { id: 'redirect-player', expected: [prefix + 'movie.mp4'], video: 'redirect.mp4' },
     { id: 'soundtrack', expected: [prefix + 'tone.wav'], audio: true },
     { id: 'preview-only', expected: [], preview: true },
@@ -57,6 +58,12 @@ export function identificationCases(origin) {
         const response = await fetch(prefix + (test.preview ? 'preview.m3u8' : 'preview-master.m3u8'));
         if (!response.ok) throw new Error('Playlist fixture unavailable');
         await response.text(); return;
+      }
+      if (test.declared) {
+        const metadata = document.createElement('script');
+        metadata.type = 'application/ld+json';
+        metadata.textContent = JSON.stringify({ '@type': 'VideoObject', contentUrl: prefix + test.video, name: 'Flower in bloom' });
+        document.head.append(metadata);
       }
       const player = document.createElement(test.audio ? 'audio' : 'video');
       const host = document.createElement('div');

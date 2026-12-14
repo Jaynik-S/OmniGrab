@@ -1,3 +1,4 @@
+import { declaredMedia } from './declarations.ts';
 import { mediaPath } from '../core/classify.ts';
 import type { Observation } from '../core/model.ts';
 
@@ -35,6 +36,8 @@ function scan(root: Node, document: Document, pageUrl: string, visitShadow?: (ro
   const pending: Node[] = [root];
   const observations: CollectedObservation[] = [];
   const base = baseUrl(document, pageUrl);
+  const declarations: CollectedObservation[] = [];
+  let scripts = 0;
   let visited = 0;
   while (pending.length && visited++ < MAX_NODES && observations.length < MAX_OBSERVATIONS) {
     const node = pending.pop()!;
@@ -43,6 +46,9 @@ function scan(root: Node, document: Document, pageUrl: string, visitShadow?: (ro
       if (element.localName === 'video' || element.localName === 'audio') {
         observations.push(...mediaSources(element as HTMLMediaElement, document, pageUrl, base).slice(0, MAX_OBSERVATIONS - observations.length));
       }
+      if (declarations.length < 24 && (element.localName === 'meta' ||
+          element.localName === 'script' && element.getAttribute('type')?.toLowerCase() === 'application/ld+json' && scripts++ < 8))
+        declarations.push(...declaredMedia(element, base));
       if (element.shadowRoot) {
         visitShadow?.(element.shadowRoot);
         pending.push(element.shadowRoot);
@@ -53,7 +59,8 @@ function scan(root: Node, document: Document, pageUrl: string, visitShadow?: (ro
       if (child.nodeType === 1) pending.push(child);
     }
   }
-  return observations;
+  // Actual players always get first use of the observation budget.
+  return observations.concat(declarations.slice(0, Math.min(24, MAX_OBSERVATIONS - observations.length)));
 }
 
 function mediaSources(media: HTMLMediaElement, document: Document, pageUrl: string, base: string): CollectedObservation[] {
@@ -121,7 +128,7 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
   let stopped = false;
   const emit = (batch: CollectedObservation[]) => {
     const changed = batch.filter(item => {
-      const key = `${item.elementId}:${item.url}`;
+      const key = `${item.method}:${item.elementId}:${item.url}`;
       const value = JSON.stringify(item);
       if (recent.get(key) === value) return false;
       recent.delete(key);
@@ -159,13 +166,14 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
         schedule(target.localName === 'source' ? target.parentNode ?? target : target);
       } else {
         // Source insertion/removal also refreshes the owning media element.
-        if ((record.target as Element).localName === 'video' || (record.target as Element).localName === 'audio') schedule(record.target);
+        const target = record.target as Element;
+        if (target.localName === 'video' || target.localName === 'audio' || target.localName === 'script') schedule(target);
         for (const node of record.addedNodes) if (node.nodeType === 1) schedule(node);
       }
     }
   }) : undefined;
   const events = ['loadstart', 'loadedmetadata', 'durationchange', 'emptied', 'loadeddata'];
-  const mutationOptions = { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'type', 'poster'] };
+  const mutationOptions = { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'type', 'poster', 'content'] };
   function prune() {
     let removed = false;
     for (const root of observed) {

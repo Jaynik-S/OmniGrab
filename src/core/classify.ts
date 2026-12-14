@@ -56,6 +56,7 @@ export function classify(o: Observation): Classification | undefined {
   if (o.url.startsWith('blob:') && o.method === 'dom') return { kind: 'blob', status: 'unresolved', probe: false, reason: 'local-blob-without-remote-link' };
   const canonical = normalizeUrl(o.url);
   if (!canonical || emptyResponse(o) || o.statusCode !== undefined && (o.statusCode < 200 || o.statusCode >= 300)) return;
+  if (o.method === 'adapter') return { kind: 'unknown', status: 'observed', probe: false };
   const url = new URL(canonical);
   const path = url.pathname;
   const mime = mimeOf(o) ?? '';

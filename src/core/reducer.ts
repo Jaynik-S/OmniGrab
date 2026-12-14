@@ -170,6 +170,7 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   if (!url) return { state: s };
   const owner = Object.values(old.media).find(m => m.url !== url && (ownsUrl(m, url) || from && ownsUrl(m, from)));
   const rejection = rejectedResponseReason(o);
+  if (owner && o.method === 'adapter') return { state: s };
   if (!classification && !owner && !(rejection && old.media[url])) return { state: s };
   // An already-owned transport packet is not a new detection. Keep new provenance, child work
   // and errors, and periodically refresh activity without persisting the whole tab per segment.
@@ -211,6 +212,7 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
         mergeProvenance(tab, item, previous);
         item.width ??= previous.width; item.height ??= previous.height;
         item.title ??= previous.title; item.poster ??= previous.poster;
+        if (previous.declaredTitle) item.declaredTitle = true;
         item.duration ??= previous.duration; item.audioElement ??= previous.audioElement;
         if (item.type === 'direct' && previous.type === 'direct' && previous.status === 'confirmed') item.status = 'confirmed';
         delete tab.media[from];
@@ -222,7 +224,7 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   mergeProvenance(tab, item, { methods: [o.method], frameIds: [o.frameId], documentIds: o.documentId ? [o.documentId] : [],
     elementIds: o.elementId && persistedText(`${o.frameId}:${o.elementId}`) ? [`${o.frameId}:${o.elementId}`] : [], firstSeen: now, lastSeen: now });
   const strongerType = !owner && classification && classification.kind !== item.type && !item.methods.includes('manifest') &&
-    (classification.probe || o.method === 'network') && (o.method === 'network' || !hadNetworkEvidence);
+    (item.type === 'unknown' || classification.probe || o.method === 'network') && (o.method === 'network' || !hadNetworkEvidence);
   if (strongerType) { item.type = classification.kind; item.status = classification.status; item.reason = classification.reason; }
   const freshSuccess = o.method === 'network' && o.statusCode !== undefined && o.statusCode >= 200 && o.statusCode < 300;
   const retry = !owner && classification?.probe && freshSuccess && item.status === 'unresolved' && (item.probeAttempts ?? 0) < MAX_PROBE_ATTEMPTS;
@@ -238,6 +240,7 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   }
   if (!owner && o.audioElement) item.audioElement = true;
   if (!owner) for (const key of ['filename', 'mime', 'bytes', 'title', 'width', 'height', 'duration', 'poster'] as const) {
+    if (key === 'title' && item.declaredTitle && o.method !== 'adapter') continue;
     if (key === 'mime' && o.method !== 'network' && hadNetworkEvidence) continue;
     const value = o[key];
     if (value !== undefined) {
@@ -246,7 +249,8 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
     }
   }
   tab.media[item.id] = item; tab.updatedAt = now;
-  if (o.frameId === 0 && o.title && persistedText(o.title)) tab.title = o.title;
+  if (o.method === 'adapter' && o.title && persistedText(o.title)) item.declaredTitle = true;
+  if (o.method !== 'adapter' && o.frameId === 0 && o.title && persistedText(o.title)) tab.title = o.title;
   let probe: ProbeJob | undefined = !owner && classification?.probe && (!existing || strongerType || retry) ? { tabId: o.tabId, epoch: tab.epoch, itemId: url, url,
     kind: classification.kind as 'hls' | 'dash', instance: item.instance } : undefined;
   if (owner && item.type === 'hls' && item.childUrls.includes(url) && !rejection?.startsWith('network-http:')) {

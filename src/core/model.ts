@@ -79,6 +79,7 @@ export interface MediaItem {
   firstSeen: number;
   lastSeen: number;
   lastSegmentAt?: number;
+  declaredTitle?: boolean;
   /** Original requests whose redirect chain ended at this URL, for matching page evidence. */
   redirects?: string[];
   filename?: string;

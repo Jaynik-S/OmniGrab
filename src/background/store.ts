@@ -36,7 +36,7 @@ function validMedia(value: unknown, key: string): boolean {
       !list(value.frameIds, 100, natural) || !list(value.documentIds, 100, text) || !list(value.elementIds, 100, text) ||
       !list(value.variants, 20, validVariant) || !list(value.childUrls, 10_000, text) || !list(value.segmentUrls, 10_000, text)) return false;
   if (!optional(value.redirects, urls => list(urls, 16, text)) || !optional(value.filename, text) ||
-      !optional(value.audioElement, flag => typeof flag === 'boolean')) return false;
+      !optional(value.declaredTitle, flag => typeof flag === 'boolean') || !optional(value.audioElement, flag => typeof flag === 'boolean')) return false;
   if (!optional(value.segmentPatterns, patterns => Array.isArray(patterns) && list(Array.from(patterns), MAX_SEGMENT_PATTERNS, validSegmentPattern))) return false;
   if (!optional(value.childManifests, children => list(children, MAX_CHILD_MANIFESTS, child => record(child) && text(child.url) &&
       optional(child.instance, natural) && optional(child.probeAttempts, natural) && ['observed', 'probing', 'confirmed', 'unresolved'].includes(String(child.status)) &&

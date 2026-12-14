@@ -91,3 +91,22 @@ test('a redirect reconciles currentSrc and final response in either arrival orde
     assert.equal(Object.keys(ingest(s, { ...player, url: player.url + '0' }).state.tabs[1].media).length, 2);
   }
 });
+
+test('declarations alone do not schedule network traffic, and player metadata retains a specific title', () => {
+  const declared = observe('film.m3u8', '', { method: 'adapter', title: 'A film' });
+  const candidate = ingest(start(), declared);
+  assert.equal(candidate.probe, undefined);
+  assert.equal(candidate.state.tabs[1].media[declared.url].type, 'unknown');
+  assert.equal(candidate.state.tabs[1].title, undefined);
+  const observed = ingest(candidate.state, { ...declared, method: 'resource', title: undefined });
+  assert.equal(observed.probe?.kind, 'hls');
+  const movie = { ...declared, url: 'https://cdn.test/movie' };
+  const dom = { ...movie, method: 'dom' as const, title: 'Player page', width: 300, height: 200 };
+  for (const order of [[movie, dom], [dom, movie]]) {
+    const tab = order.reduce((s, o) => ingest(s, o).state, start()).tabs[1];
+    assert.equal(tab.media[movie.url].type, 'direct');
+    assert.equal(tab.media[movie.url].title, 'A film');
+    assert.equal(tab.media[movie.url].status, 'confirmed');
+    assert.equal(tab.title, 'Player page');
+  }
+});

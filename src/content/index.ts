@@ -3,28 +3,46 @@ import type { CollectedObservation } from './collector.ts';
 import { createManifestRequestHandler } from './manifest-fetch.ts';
 import { createDownloadAttachmentHandler } from './download-fetch.ts';
 
-const pending: CollectedObservation[] = [];
+const pending = new Map<string, CollectedObservation>();
 const resourcesSeen = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let sending = false;
 
 function enqueue(batch: CollectedObservation[]) {
-  pending.push(...batch.slice(0, Math.max(0, 500 - pending.length)));
-  if (!sending) timer ??= setTimeout(() => void flush(), 75);
+  for (const item of batch) {
+    const key = JSON.stringify([item.method, item.elementId, item.url]);
+    if (pending.size >= 500 && !pending.has(key)) {
+      // Keep the current player ahead of speculative page declarations and timing entries.
+      if (item.method !== 'dom') continue;
+      const weak = [...pending].find(([, value]) => value.method !== 'dom');
+      if (!weak) continue;
+      pending.delete(weak[0]);
+    }
+    pending.set(key, item);
+  }
+  if (!sending && pending.size) timer ??= setTimeout(() => void flush(), 75);
 }
 
 async function flush() {
   timer = undefined;
-  if (sending || !pending.length) return;
+  if (sending || !pending.size) return;
   sending = true;
-  const observations = pending.splice(0, 100);
+  const batch = [...pending.entries()].slice(0, 100);
+  const observations = batch.map(([, value]) => value);
   try {
-    await chrome.runtime.sendMessage({ type: 'observe', observations, pageUrl: location.href, title: document.title.slice(0, 512) });
-  } catch {
-    // Navigated documents and reloaded extensions may lose their message channel.
+    // A worker wake or a concurrent navigation may interrupt delivery. Retry the
+    // same evidence briefly, leaving newer metadata for the following batch.
+    for (const delay of [0, 150, 500]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      try {
+        const reply = await chrome.runtime.sendMessage({ type: 'observe', observations });
+        if (reply?.ok || reply?.ignored === 'stale-document') break;
+      } catch { /* A transiently unavailable worker may accept the next attempt. */ }
+    }
   } finally {
+    for (const [key, value] of batch) if (pending.get(key) === value) pending.delete(key);
     sending = false;
-    if (pending.length) timer = setTimeout(() => void flush(), 75);
+    if (pending.size) timer = setTimeout(() => void flush(), 75);
   }
 }
 
