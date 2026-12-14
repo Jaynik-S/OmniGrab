@@ -34,6 +34,7 @@ export interface ManifestInfo {
   live?: boolean;
   protected: boolean;
   duration?: number;
+  previewOnly?: boolean;
   truncated?: number;
 }
 
@@ -50,6 +51,8 @@ export interface Observation {
   mime?: string;
   requestType?: string;
   filename?: string;
+  redirectedFrom?: string;
+  audioElement?: boolean;
   statusCode?: number;
   bytes?: number;
   width?: number;
@@ -76,6 +79,10 @@ export interface MediaItem {
   firstSeen: number;
   lastSeen: number;
   lastSegmentAt?: number;
+  /** Original requests whose redirect chain ended at this URL, for matching page evidence. */
+  redirects?: string[];
+  filename?: string;
+  audioElement?: boolean;
   mime?: string;
   bytes?: number;
   title?: string;

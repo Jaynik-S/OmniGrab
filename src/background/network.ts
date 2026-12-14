@@ -1,7 +1,7 @@
 import type { LifecycleToken } from './lifecycle.ts';
 import type { Observation } from '../core/model.ts';
 
-export interface RequestIdentity { requestId: string; tabId: number; frameId: number; documentId?: string }
+export interface RequestIdentity { url?: string; requestId: string; tabId: number; frameId: number; documentId?: string }
 export interface RequestContext { epoch: number; pageUrl: string }
 interface ResponseDetails extends RequestIdentity { type?: string; url: string; statusCode: number; responseHeaders?: chrome.webRequest.HttpHeader[] }
 
@@ -25,6 +25,9 @@ export class RequestTracker {
   constructor(limit = 1000) { this.limit = limit; }
   start(identity: RequestIdentity, context: Promise<RequestContext | undefined>, token?: LifecycleToken): void {
     if (identity.tabId < 0) return;
+    // Chrome reuses requestId through redirects. Retain the initiating document and
+    // generation even when another onBeforeRequest arrives for the destination.
+    if (this.requests.has(identity.requestId)) return;
     this.requests.set(identity.requestId, { identity, context, token });
     if (this.requests.size > this.limit) this.requests.delete(this.requests.keys().next().value!);
   }
@@ -38,7 +41,8 @@ export class RequestTracker {
     const header = (name: string) => details.responseHeaders?.find(h => h.name.toLowerCase() === name)?.value;
     const total = header('content-range')?.match(/\/(\d+)$/)?.[1] ?? (details.statusCode === 206 ? undefined : header('content-length'));
     const bytes = total && /^\d+$/.test(total) ? Number(total) : undefined;
-    return { token: request.token, tabId: request.identity.tabId, frameId: request.identity.frameId,
+    return { redirectedFrom: request.identity.url !== details.url ? request.identity.url : undefined,
+      token: request.token, tabId: request.identity.tabId, frameId: request.identity.frameId,
       documentId: request.identity.documentId ?? details.documentId, epoch: context.epoch, pageUrl: context.pageUrl,
       requestType: details.type, filename: responseFilename(header('content-disposition')),
       url: details.url, mime: header('content-type'), statusCode: details.statusCode,

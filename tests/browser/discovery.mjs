@@ -41,9 +41,58 @@ export function discoveryCases(origin) {
   });
 }
 
+export function identificationCases(origin) {
+  const prefix = origin + '/discovery/';
+  return [
+    { id: 'redirect-player', expected: [prefix + 'movie.mp4'], video: 'redirect.mp4' },
+    { id: 'soundtrack', expected: [prefix + 'tone.wav'], audio: true },
+    { id: 'preview-only', expected: [], preview: true },
+    { id: 'quality-master', expected: [prefix + 'preview-master.m3u8'], expectedVideoVariants: 1, quality: true },
+    { id: 'shadow-player', expected: [prefix + 'movie.mp4'], video: 'movie.mp4', shadow: true },
+    { id: 'large-page', expected: [prefix + 'movie.mp4'], video: 'movie.mp4', large: true },
+  ].map(test => ({
+    ...test, category: 'Player identification', url: origin + '/no-video', regressionOnly: true,
+    action: page => page.evaluate(async ({ test, prefix }) => {
+      if (test.quality || test.preview) {
+        const response = await fetch(prefix + (test.preview ? 'preview.m3u8' : 'preview-master.m3u8'));
+        if (!response.ok) throw new Error('Playlist fixture unavailable');
+        await response.text(); return;
+      }
+      const player = document.createElement(test.audio ? 'audio' : 'video');
+      const host = document.createElement('div');
+      if (test.large) host.innerHTML = '<i></i>'.repeat(21000);
+      (test.shadow ? host.attachShadow({ mode: 'open' }) : host).append(player);
+      document.body.append(host);
+      player.muted = true;
+      player.src = prefix + (test.audio ? 'tone.wav' : test.video);
+      await player.play();
+    }, { test, prefix }),
+  }));
+}
+
+// One second of silent mono PCM, generated in memory.
+function wav() {
+  const bytes = Buffer.alloc(16044);
+  bytes.write('RIFF'); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24); bytes.writeUInt32LE(16000, 28);
+  bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36); bytes.writeUInt32LE(bytes.length - 44, 40);
+  return bytes;
+}
+
 export function serveDiscovery(url, res, mp4, assets) {
   const key = url.pathname.slice('/discovery/'.length) + url.search;
   res.setHeader('Cache-Control', 'no-store');
+  if (key === 'tone.wav') { res.setHeader('Content-Type', 'audio/wav'); res.end(wav()); return; }
+  if (key === 'preview-master.m3u8') {
+    res.setHeader('Content-Type', hls);
+    res.end(master.replace('#EXTM3U\n', '#EXTM3U\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=3840x2160,URI="preview.m3u8"\n')); return;
+  }
+  if (key === 'preview.m3u8') {
+    res.setHeader('Content-Type', hls);
+    res.end(child.replace('#EXTM3U\n', '#EXTM3U\n#EXT-X-I-FRAMES-ONLY\n')); return;
+  }
   if (key === 'redirect.mp4') { res.writeHead(302, { Location: '/discovery/movie.mp4' }); res.end(); return; }
   if (key === 'child.m3u8') { res.setHeader('Content-Type', hls); res.end(child); return; }
   if (key.startsWith('movie.mp4')) { res.setHeader('Content-Type', 'video/mp4'); res.end(mp4); return; }

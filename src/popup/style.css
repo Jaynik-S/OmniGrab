@@ -50,7 +50,7 @@ h3 { font-size: 16px; font-weight: 800; line-height: 1.4; letter-spacing: -.015e
 .context h2 { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .context .url { flex-shrink: 0; max-width: 45%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); font-family: inherit; font-size: 11px; }
 .context-label { flex-shrink: 0; color: var(--muted); font-size: 11px; }
-.primary-media > h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.primary-media > h2, .audio-media > h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
 .source-count { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px; background: var(--sage); font-size: 11px; }
 .media { margin-bottom: 14px; padding: 17px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

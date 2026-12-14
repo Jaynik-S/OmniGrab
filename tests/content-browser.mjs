@@ -1,13 +1,12 @@
 // Native DOM regression coverage: linkedom does not model shadow MutationObserver boundaries.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { transform } from 'esbuild';
+import { build } from 'esbuild';
 import { chromium } from 'playwright-core';
 
 const binary = process.env.CHROMIUM_PATH ?? path.join(process.env.LOCALAPPDATA, 'ms-playwright/chromium-1243/chrome-win64/chrome.exe');
-const bundle = await transform(await readFile('src/content/collector.ts', 'utf8'), { loader: 'ts', format: 'iife', globalName: 'detector', target: 'chrome120' });
+const bundle = await build({ entryPoints: ['src/content/collector.ts'], bundle: true, write: false, format: 'iife', globalName: 'detector', target: 'chrome120' });
 const server = createServer((request, response) => {
   if (request.url?.endsWith('.mp4')) { response.writeHead(204); response.end(); return; }
   response.writeHead(200, { 'content-type': 'text/html' });
@@ -67,7 +66,7 @@ try {
     const page = await browser.newPage();
     try {
       await page.goto(`${origin}/old/`);
-      await page.addScriptTag({ content: bundle.code });
+      await page.addScriptTag({ content: bundle.outputFiles[0].text });
       await run(page);
       results.push({ name, passed: true });
     } catch (error) { results.push({ name, passed: false, error: String(error) }); }

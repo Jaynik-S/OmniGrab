@@ -1,3 +1,4 @@
+import { audioOnly } from '../core/classify.ts';
 import type { Snapshot, Variant } from '../core/model.ts';
 import { normalizeUrl } from '../core/identity.ts';
 import type { DownloadSelection, DownloadStartRequest } from './model.ts';
@@ -45,7 +46,7 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
       (item.instance ?? 0) !== request.instance) throw new Error('Stale download request');
   const frameId = item.frameIds.find(frame => natural(frame) && text(tab.documents[frame], 1024) && item.documentIds.includes(tab.documents[frame]));
   if (frameId === undefined) throw new Error('Stale download document');
-  if (item.type !== 'hls' || item.status !== 'confirmed' || item.protected !== false || item.live === true ||
+  if (item.type !== 'hls' || audioOnly(item) || item.status !== 'confirmed' || item.protected !== false || item.live === true ||
       !httpUrl(item.url) || !httpUrl(tab.url)) throw new Error('Source is not eligible for download');
   let variant: Variant | undefined;
   if (request.variantId !== undefined) {

@@ -1,4 +1,4 @@
-import type { DetectionStatus, MediaKind, Observation } from './model.ts';
+import type { DetectionStatus, MediaItem, MediaKind, Observation } from './model.ts';
 import { normalizeUrl } from './identity.ts';
 
 export interface Classification { kind: MediaKind; status: DetectionStatus; probe: boolean; reason?: string }
@@ -77,4 +77,17 @@ export function classify(o: Observation): Classification | undefined {
   if (!mediaMime && (!generic || !suffix && !named && o.method !== 'dom' && o.requestType !== 'media')) return;
   const confirmed = loaded || o.method === 'network' && (mediaMime || named || o.requestType === 'media' && suffix);
   return { kind: 'direct', status: confirmed ? 'confirmed' : 'observed', probe: false };
+}
+
+/** A transport protocol alone says nothing about which tracks were discovered. */
+export function audioOnly(item: MediaItem): boolean {
+  if (item.width && item.height || item.variants.some(v => v.kind === 'video')) return false;
+  if (item.variants.length) return item.variants.some(v => v.kind === 'audio') &&
+    item.variants.every(v => v.kind === 'audio' || v.kind === 'subtitles');
+  if (item.type === 'direct') {
+    if (item.mime?.toLowerCase().startsWith('video/')) return false;
+    if (item.mime?.toLowerCase().startsWith('audio/')) return true;
+    if (/\.(?:mp3|m4a|aac|wav|flac|opus|oga|weba)$/i.test(item.filename ?? item.url.split(/[?#]/, 1)[0])) return true;
+  }
+  return item.audioElement === true;
 }

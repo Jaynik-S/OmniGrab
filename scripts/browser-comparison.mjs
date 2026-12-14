@@ -1,4 +1,4 @@
-import { discoveryCases } from '../tests/browser/discovery.mjs';
+import { discoveryCases, identificationCases } from '../tests/browser/discovery.mjs';
 import { chromium } from 'playwright-core';
 import { createHash } from 'node:crypto';
 import { readdir, mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -205,7 +205,7 @@ async function openPopup(worker, extensionId, expectedUrl, artifact, waitForRows
   try {
     let value;
     for (let attempt = 0; attempt < 30; attempt++) {
-      const response = await send('Runtime.evaluate', { expression: `({text:document.body?.innerText,contextUrl:document.querySelector('.diagnostics .url')?.textContent,rows:document.querySelectorAll('article.media').length,primarySources:[...document.querySelectorAll('.primary-media article.media')].map(row=>({url:row.querySelector('.source-details .url')?.textContent,visible:row.checkVisibility()})),context:document.querySelector('#results .context')?.innerText,status:document.querySelector('#status')?.innerText,viewport:{width:innerWidth,height:innerHeight,devicePixelRatio,bodyWidth:document.body?.getBoundingClientRect().width}})`, returnByValue: true });
+      const response = await send('Runtime.evaluate', { expression: `({text:document.body?.innerText,contextUrl:document.querySelector('.diagnostics .url')?.textContent,rows:document.querySelectorAll('article.media').length,audioSources:[...document.querySelectorAll('.audio-media article.media')].map(row=>row.querySelector('.source-details .url')?.textContent),primarySources:[...document.querySelectorAll('.primary-media article.media')].map(row=>({url:row.querySelector('.source-details .url')?.textContent,visible:row.checkVisibility()})),context:document.querySelector('#results .context')?.innerText,status:document.querySelector('#status')?.innerText,viewport:{width:innerWidth,height:innerHeight,devicePixelRatio,bodyWidth:document.body?.getBoundingClientRect().width}})`, returnByValue: true });
       value = response.result.value;
       if (value?.context && value.contextUrl === expectedUrl && value.rows >= waitForRows) break;
       await wait(100);
@@ -244,7 +244,7 @@ function oursSample(tabId) {
     const state = raw.detectionState, tab = state?.tabs?.[tabId];
     return { browserWallMs: Date.now(), revision: state?.revision, tabId, tabUrl: tab?.url, epoch: tab?.epoch,
       errors: tab?.errors, items: Object.values(tab?.media ?? {}).map(item => ({ url: item.url, type: item.type, status: item.status,
-        reason: item.reason, firstSeen: item.firstSeen, lastSeen: item.lastSeen, bytes: item.bytes, methods: item.methods,
+        width: item.width, height: item.height, reason: item.reason, firstSeen: item.firstSeen, lastSeen: item.lastSeen, bytes: item.bytes, methods: item.methods,
         frameIds: item.frameIds, documentIds: item.documentIds, elementIds: item.elementIds, variants: item.variants,
         childUrls: item.childUrls, segmentUrls: item.segmentUrls, childManifests: item.childManifests, duration: item.duration,
         protected: item.protected, live: item.live })) };
@@ -307,7 +307,7 @@ try {
   }
   await wait(2000);
   const cases = [
-    ...discoveryCases(fixture.pageOrigin),
+    ...discoveryCases(fixture.pageOrigin), ...identificationCases(fixture.pageOrigin),
     { id: 'direct-mp4', category: 'direct MP4', url: `${FLOWER_BASE}flower.mp4`, expected: [`${FLOWER_BASE}flower.mp4`] },
     { id: 'direct-webm', category: 'direct WebM', url: `${FLOWER_BASE}flower.webm`, expected: [`${FLOWER_BASE}flower.webm`] },
     { id: 'hls', category: 'HLS / qualities / MSE', url: 'https://hlsjs.video-dev.org/demo/basic-usage', expected: ['https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'], expectedVideoVariants: 5 },
@@ -331,7 +331,8 @@ try {
         expectedOwnerStatus: settings.protected ? 'unsupported' : 'confirmed', orderedChild: true, action: (page, environment) => exerciseHlsOrder(page, control, environment) };
     } })),
   ];
-  const selected = options.cases === 'discovery' ? discoveryCases(fixture.pageOrigin) : options.cases ? cases.filter(test => String(options.cases).split(',').includes(test.id)) : cases.filter(test => !test.regressionOnly);
+  const selected = options.cases === 'identification' ? identificationCases(fixture.pageOrigin)
+    : options.cases === 'discovery' ? discoveryCases(fixture.pageOrigin) : options.cases ? cases.filter(test => String(options.cases).split(',').includes(test.id)) : cases.filter(test => !test.regressionOnly);
   if (!selected.length) throw new Error('--cases did not select any known case');
   for (let trial = 1; trial <= trials; trial++) for (const definition of selected) {
     const test = definition.prepare ? definition.prepare(trial) : definition;
@@ -417,12 +418,15 @@ try {
     if (test.orderedChild) { a.expectedOwnerStatus = test.expectedOwnerStatus; a.expectedOwnerPresent = !!expectedOwner; a.orderedMetadataPassed = result.order?.passed === true; }
     const expectedSourcesMatched = test.orderedChild ? a.groups === 1 && expectedOwner?.status === test.expectedOwnerStatus && result.order?.passed : a.expectedMatched === test.expected.length;
     const visible = result.popup?.primarySources.filter(row => row.visible).map(row => row.url) ?? [];
-    const expectedRows = test.expectedOwnerStatus === 'unsupported' ? [] : test.expected;
+    const expectedRows = test.audio || test.expectedOwnerStatus === 'unsupported' ? [] : test.expected;
     a.popupMatches = visible.length === expectedRows.length && expectedRows.every(url => visible.includes(url));
+    if (test.audio) a.popupMatches &&= result.popup?.audioSources.length === 1 && result.popup.audioSources[0] === test.expected[0];
+    if (test.video) a.playerMetadata = expectedOwner?.width === 960 && expectedOwner?.height === 540;
+    if (test.preview) a.previewIdentified = result.final?.ours.items.some(item => item.reason === 'preview-only');
     const kinds = { direct: ['http_playlist'], hls: ['m3u8', 'm3u8_playlist'], dash: ['mpd_playlist'] };
     const correctKind = !test.expectedKind || expectedOwner?.type === test.expectedKind;
     const originalKind = !test.expectedKind || result.final?.original.items.some(item => test.expected.includes(item.url) && kinds[test.expectedKind].includes(item.type));
-    result.status = setupFailed ? 'blocked' : !result.errors.some(error => error.type === 'behavior') && correctKind && a.popupMatches && expectedSourcesMatched && !a.unexpectedConfirmed.length && !a.duplicatePrimaryUrls && (!test.expectedVideoVariants || videoVariants === test.expectedVideoVariants) && (!test.expectUnknownLive || a.liveStateUnknown && a.popupOmitsLiveMode) && result.popup?.expectedContextLoaded ? 'pass' : 'fail';
+    result.status = setupFailed ? 'blocked' : !result.errors.some(error => error.type === 'behavior') && (!test.video || a.playerMetadata) && (!test.preview || a.previewIdentified) && correctKind && a.popupMatches && expectedSourcesMatched && !a.unexpectedConfirmed.length && !a.duplicatePrimaryUrls && (!test.expectedVideoVariants || videoVariants === test.expectedVideoVariants) && (!test.expectUnknownLive || a.liveStateUnknown && a.popupOmitsLiveMode) && result.popup?.expectedContextLoaded ? 'pass' : 'fail';
     result.originalStatus = setupFailed ? 'blocked' : originalKind && result.assessment.original.expectedMatched === test.expected.length && !result.assessment.original.unexpectedConfirmed.length && !result.assessment.original.duplicatePrimaryUrls ? 'pass' : 'fail';
     result.endedAt = new Date().toISOString();
     await writeFile(path.join(output, `${test.id}-${trial}.json`), JSON.stringify(result, null, 2));

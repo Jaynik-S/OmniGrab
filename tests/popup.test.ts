@@ -512,3 +512,15 @@ test('Retry follows actual cleanup ownership, preserving the processing cause an
  delete failed.tempFile;failed.failure={code:'download-cleanup-pending',message:'Old cleanup diagnostic.'};refresh();
  assert.equal(target.querySelector<HTMLButtonElement>('.download-retry')!.disabled,false,'released resources cannot leave Retry permanently disabled');
 });
+
+test('audio files and audio-only playlists are available without inflating the video count', () => {
+  const { target } = render([
+    item('https://cdn.test/music', { type: 'direct', mime: 'audio/mp4' }),
+    item('https://cdn.test/album.m3u8', { variants: [{ id: 'audio', kind: 'audio' }] }),
+    item('https://cdn.test/film.m3u8', { mime: 'audio/mpegurl', variants: [{ id: '720', kind: 'video' }] }),
+    item('https://cdn.test/download', { type: 'direct', filename: 'Flower Movie.mp4' }),
+  ]);
+  assert.equal(target.querySelectorAll('.audio-media article').length, 2);
+  assert.equal(target.querySelector('.primary-media .source-count')?.textContent, '2');
+  assert.match(target.querySelector('.primary-media')!.textContent!, /Flower Movie.mp4/);
+});

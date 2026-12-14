@@ -53,6 +53,8 @@ export function parseHls(text: string, baseUrl: string): ManifestInfo {
     return resolveHttp(expanded, baseUrl);
   };
   const hasStreams = lines.some(line => line.startsWith('#EXT-X-STREAM-INF:'));
+  if (lines.includes('#EXT-X-I-FRAMES-ONLY') || !hasStreams && lines.some(line => line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')))
+    info.previewOnly = true;
   let variantIndex = 0;
   let stream: Record<string, string> | undefined;
   let segmentDuration: number | undefined;

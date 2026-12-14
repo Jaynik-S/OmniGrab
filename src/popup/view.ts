@@ -1,3 +1,4 @@
+import { audioOnly } from '../core/classify.ts';
 import type { MediaItem, TabState, Variant } from '../core/model.ts';
 import { downloadView } from './download-view.ts';
 import type { DownloadViewOptions } from './download-view.ts';
@@ -44,7 +45,7 @@ function renderItem(document: Document, item: MediaItem, title: string | undefin
   article.dataset.sourceKey = item.id;
   const heading = node(document, 'div', undefined, 'row');
   const protocol = item.type === 'hls' || item.type === 'dash' ? item.type.toUpperCase() : item.type === 'blob' ? 'Local blob' : item.type;
-  heading.append(node(document, 'h3', item.title || title || 'Media source'), node(document, 'span', `${protocol} · ${item.status}`, 'status'));
+  heading.append(node(document, 'h3', item.filename || item.title || title || 'Media source'), node(document, 'span', `${protocol} · ${item.status}`, 'status'));
   article.append(heading);
   const details = metadata(item);
   if (details) article.append(node(document, 'p', details, 'media-metadata'));
@@ -101,7 +102,9 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
   }
   target.append(context);
   const items = Object.values(tab?.media ?? {}).sort((a, b) => b.lastSeen - a.lastSeen);
-  const primary = items.filter(confirmedRemote);
+  const confirmed = items.filter(confirmedRemote);
+  const primary = confirmed.filter(item => !audioOnly(item));
+  const audio = confirmed.filter(audioOnly);
   const secondary = items.filter(item => !confirmedRemote(item));
   if (!items.length) {
     const empty = node(document, 'section', undefined, 'empty');
@@ -110,16 +113,18 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     empty.append(mascot, node(document, 'h2', 'Ready when you press play'),
       node(document, 'p', 'Start a video on this page, then use Rescan to look for a source to save.'));
     target.append(empty);
-  } else if (!primary.length) {
+  } else if (!confirmed.length) {
     target.append(node(document, 'p', 'No confirmed remote source yet. Inspect the evidence below or rescan after playback starts.', 'empty'));
   }
-  if (primary.length) {
-    const section = node(document, 'section', undefined, 'primary-media');
-    section.setAttribute('aria-label', 'Confirmed remote media');
-    const label = node(document, 'h2', 'Videos found');
-    label.append(node(document, 'span', String(primary.length), 'source-count'));
+  for (const group of [primary, audio]) {
+    if (!group.length) continue;
+    const video = group === primary;
+    const section = node(document, 'section', undefined, video ? 'primary-media' : 'audio-media');
+    section.setAttribute('aria-label', video ? 'Confirmed remote media' : 'Confirmed audio');
+    const label = node(document, 'h2', video ? 'Videos found' : 'Audio found');
+    label.append(node(document, 'span', String(group.length), 'source-count'));
     section.append(label);
-    for (const item of primary) section.append(renderItem(document, item, tab?.title, copy, tab && view?.source(item, tab)));
+    for (const item of group) section.append(renderItem(document, item, tab?.title, copy, video && tab ? view?.source(item, tab) : undefined));
     target.append(section);
   }
   if (secondary.length) {

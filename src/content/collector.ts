@@ -62,7 +62,7 @@ function mediaSources(media: HTMLMediaElement, document: Document, pageUrl: stri
   const current = sourceUrl(media.currentSrc, base) ?? sourceUrl(media.getAttribute('src'), base);
   const video = media as HTMLVideoElement;
   const shared = {
-    method: 'dom' as const, elementId, pageUrl, title: document.title.slice(0, 512),
+    method: 'dom' as const, elementId, pageUrl, audioElement: media.localName === 'audio', title: document.title.slice(0, 512),
     poster: sourceUrl(media.getAttribute('poster'), base, false),
   };
   const found = new Map<string, CollectedObservation>();

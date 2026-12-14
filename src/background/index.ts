@@ -140,6 +140,7 @@ function claims(value: unknown): Partial<Observation> | undefined {
     if (typeof raw[name] === 'string' && (name !== 'poster' || raw[name].length <= limit)) clean[name] = raw[name].slice(0, limit);
   }
   for (const name of ['width', 'height', 'duration'] as const) if (typeof raw[name] === 'number' && Number.isFinite(raw[name]) && raw[name] >= 0) clean[name] = raw[name];
+  if (raw.method === 'dom' && raw.audioElement === true) clean.audioElement = true;
   if (raw.role === 'current' || raw.role === 'alternative') clean.role = raw.role;
   return clean as Partial<Observation>;
 }
