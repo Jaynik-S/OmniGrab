@@ -75,6 +75,7 @@ export interface MediaItem {
   elementIds: string[];
   firstSeen: number;
   lastSeen: number;
+  lastSegmentAt?: number;
   mime?: string;
   bytes?: number;
   title?: string;

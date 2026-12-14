@@ -353,3 +353,44 @@ test('a committed top-level refresh clears persisted old failures without cleari
  for(let i=0;i<20&&bg.downloads()!.jobs.length===2;i++)await settle();
  assert.deepEqual(bg.downloads()!.jobs.map(j=>j.id),['other-failure']);
 });
+
+test('a network-only player in an existing tab requires verified frame identity', async () => {
+  const bg = await background();
+  bg.setGetFrame(async () => ({ documentId: 'live', url: 'https://page.test/preexisting' }));
+  bg.request('stale', 'gone'); bg.respond('stale', 'gone');
+  assert.equal(await bg.snapshot(), undefined);
+  bg.request('fresh', 'live'); bg.respond('fresh', 'live');
+  const tab = (await bg.snapshot())!;
+  assert.equal(tab.documentId, 'live');
+  assert.equal(tab.url, 'https://page.test/preexisting');
+  assert.equal(tab.media['https://cdn.test/movie.mp4'].status, 'confirmed');
+});
+
+test('background handles a large playlist without copying session state per request or saving every part', async t => {
+  const bg = await background();
+  bg.commit();
+  const urls = Array.from({ length: 6000 }, (_, i) => 'https://cdn.test/' + 's'.repeat(120) + i + '.ts');
+  t.mock.method(globalThis, 'fetch', async () => new Response('#EXTM3U\n' + urls.map(url => '#EXTINF:4,\n' + url).join('\n') + '\n#EXT-X-ENDLIST'));
+  const master = 'https://cdn.test/master.m3u8';
+  await bg.observe(master);
+  for (let i = 0; i < 20 && (await bg.snapshot())?.media[master]?.status !== 'confirmed'; i++) await settle();
+  assert.equal((await bg.snapshot())!.media[master].segmentUrls.length, urls.length);
+  let writes = 0, copies = 0;
+  bg.setSave(async () => { writes++; });
+  const clone = globalThis.structuredClone;
+  t.mock.method(globalThis, 'structuredClone', (value: unknown) => { copies++; return clone(value); });
+  function request(url: string, mime: string) {
+    const details = { url, requestId: url, tabId: 1, frameId: 0, documentId: 'top-old', type: 'xmlhttprequest' };
+    bg.network.onBeforeRequest.fire(details);
+    bg.network.onResponseStarted.fire({ ...details, statusCode: 200, responseHeaders: [{ name: 'Content-Type', value: mime }] });
+  }
+  for (let i = 0; i < 200; i++) request('https://cdn.test/' + i + '.jpg', 'image/jpeg');
+  await settle();
+  assert.equal(writes, 0);
+  assert.equal(copies, 0);
+  for (const url of urls.slice(0, 100)) request(url, 'video/mp2t');
+  await settle();
+  assert.equal(writes, 1);
+  assert.ok(copies <= 3, 'copies should scale with saves, not requests');
+  assert.deepEqual(Object.keys((await bg.snapshot())!.media), [master]);
+});

@@ -1,5 +1,5 @@
-import type { Observation, ProbeJob, Snapshot } from '../core/model.ts';
-import { bindDocument, ingest, navigate, removeTab, retryManifests } from '../core/reducer.ts';
+import type { Observation, Snapshot } from '../core/model.ts';
+import { bindDocument, navigate, removeTab, retryManifests } from '../core/reducer.ts';
 import { DetectionStore } from './store.ts';
 import { ManifestProbe } from './manifest-probe.ts';
 import { createPageManifestFetcher } from './page-manifest.ts';
@@ -20,7 +20,6 @@ const store = new DetectionStore({
 const probes = new ManifestProbe(store, undefined, { contextFetcher: createPageManifestFetcher(store) });
 const requests = new RequestTracker();
 const lifecycle = new DocumentLifecycle();
-const requestTokens = new Map<string, LifecycleToken>();
 const report = (error: unknown) => console.warn('Detection operation failed:', error instanceof Error ? error.message : String(error));
 const downloadStore = new DownloadStore({
   load: async () => (await chrome.storage.local.get('downloadState')).downloadState,
@@ -33,17 +32,9 @@ const downloadAdapter = createBrowserDownloadAdapter(() => store.read(), selecti
 const downloads = createDownloadCoordinator({ store: downloadStore, ...downloadAdapter });
 chrome.downloads.onChanged.addListener(() => { void downloads.reconcile(); });
 
-async function accept(observations: Observation[], token: LifecycleToken | undefined) {
-  const jobs: ProbeJob[] = [];
-  await store.dispatch(state => {
-    if (!lifecycle.current(token)) return state;
-    for (const observation of observations) {
-      const result = ingest(state, observation); state = result.state;
-      if (result.probe) jobs.push(result.probe);
-    }
-    return state;
-  });
-  if (lifecycle.current(token)) for (const job of jobs) void probes.enqueue(job).catch(report);
+async function accept(observations: Observation[], token: LifecycleToken | undefined, initialPage?: string) {
+  const jobs = await store.observe(observations, () => lifecycle.current(token), initialPage);
+  for (const job of jobs) void probes.enqueue(job).catch(report);
 }
 
 // Register all event listeners synchronously. Restoration is serialized inside the store.
@@ -105,27 +96,40 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void store.dispatch(s => removeTab(s, tabId)).then(() => downloads.reconcile()).catch(report);
 });
 
-const filter = { urls: ['http://*/*', 'https://*/*'] };
+const filter: chrome.webRequest.RequestFilter = {
+  urls: ['http://*/*', 'https://*/*'],
+  types: ['media', 'xmlhttprequest', 'other', 'main_frame', 'sub_frame'],
+};
+
+async function requestContext(details: chrome.webRequest.OnBeforeRequestDetails, token: LifecycleToken) {
+  const { tabId, frameId, documentId } = details;
+  const context = await store.requestContext(tabId, frameId);
+  if (!lifecycle.current(token)) return;
+  if (context) {
+    if (documentId && context.documentId && documentId !== context.documentId) return;
+    return context;
+  }
+  // Extension installed after navigation, or an idle tab was evicted. Require a live document match.
+  if (!documentId) return;
+  const frame = await chrome.webNavigation.getFrame({ tabId, frameId });
+  if (!frame || frame.documentId !== documentId || frame.documentLifecycle && frame.documentLifecycle !== 'active') return;
+  const top = frameId === 0 ? frame : await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
+  if (top && lifecycle.current(token)) return { epoch: 1, pageUrl: top.url };
+}
+
 chrome.webRequest.onBeforeRequest.addListener(details => {
-  if (details.tabId < 0) return; // Includes this worker's own manifest fetches.
+  if (details.tabId < 0 || details.method === 'HEAD' || details.method === 'OPTIONS') return;
   const token = lifecycle.capture(details.tabId, details.frameId);
-  if (token) requestTokens.set(details.requestId, token);
-  else requestTokens.delete(details.requestId);
-  if (requestTokens.size > 1000) requestTokens.delete(requestTokens.keys().next().value!);
-  const context = !token ? Promise.resolve(undefined) : store.dispatch(s => s).then(s => {
-    if (!lifecycle.current(token)) return;
-    const tab = s.tabs[details.tabId];
-    if (!tab || details.documentId && tab.documents[details.frameId] && tab.documents[details.frameId] !== details.documentId) return;
-    return { epoch: tab.epoch, pageUrl: tab.url };
-  }).catch(() => undefined);
-  requests.start(details, context);
+  if (!token) return;
+  requests.start(details, requestContext(details, token).catch(() => undefined), token);
 }, filter);
 chrome.webRequest.onResponseStarted.addListener(details => {
-  const token = requestTokens.get(details.requestId); requestTokens.delete(details.requestId);
-  void requests.response(details).then(o => o && lifecycle.current(token) ? accept([o], token) : undefined).catch(report);
+  void requests.response(details).then(o => {
+    if (o && lifecycle.current(o.token)) return accept([o], o.token, o.pageUrl);
+  }).catch(report);
 }, filter, ['responseHeaders']);
-chrome.webRequest.onErrorOccurred.addListener(details => { requests.finish(details.requestId); requestTokens.delete(details.requestId); }, filter);
-chrome.webRequest.onCompleted.addListener(details => { requests.finish(details.requestId); requestTokens.delete(details.requestId); }, filter);
+chrome.webRequest.onErrorOccurred.addListener(details => requests.finish(details.requestId), filter);
+chrome.webRequest.onCompleted.addListener(details => requests.finish(details.requestId), filter);
 
 function claims(value: unknown): Partial<Observation> | undefined {
   if (!value || typeof value !== 'object') return;
@@ -167,22 +171,10 @@ async function message(raw: unknown, sender: chrome.runtime.MessageSender) {
     const frame = await chrome.webNavigation.getFrame({ tabId, frameId });
     if (!lifecycle.current(token) || frame?.documentId !== sender.documentId || sender.documentLifecycle && sender.documentLifecycle !== 'active') return { ignored: 'stale-document' };
     const now = Date.now();
-    const observations = m.observations.map(claims).filter((v): v is Partial<Observation> => !!v);
-    const jobs: ProbeJob[] = [];
-    await store.dispatch(s => {
-      if (!lifecycle.current(token)) return s;
-      if (!s.tabs[tabId]) s = navigate(s, tabId, sender.tab?.url ?? '', now, frameId === 0 ? sender.documentId : undefined);
-      const known = s.tabs[tabId].documents[frameId];
-      if (known && known !== sender.documentId) return s;
-      s = bindDocument(s, tabId, frameId, sender.documentId!);
-      for (const claim of observations) {
-        const result = ingest(s, { ...claim, tabId, frameId, documentId: sender.documentId, epoch: s.tabs[tabId].epoch, observedAt: now, pageUrl: sender.url } as Observation);
-        s = result.state; if (result.probe) jobs.push(result.probe);
-      }
-      return s;
-    });
+    const observations = m.observations.map(claims).filter((v): v is Partial<Observation> => !!v)
+      .map(claim => ({ ...claim, tabId, frameId, documentId: sender.documentId, observedAt: now, pageUrl: sender.url } as Observation));
+    await accept(observations, token, sender.tab?.url ?? '');
     if (!lifecycle.current(token)) return { ignored: 'stale-document' };
-    for (const job of jobs) void probes.enqueue(job).catch(report);
     return { ok: true };
   }
   // Popup-only controls cannot be invoked by a content-script sender.

@@ -163,6 +163,12 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   const owner = Object.values(old.media).find(m => m.url !== url && ownsUrl(m, url));
   const rejection = rejectedResponseReason(o);
   if (!classification && !owner && !(rejection && old.media[url])) return { state: s };
+  // An already-owned transport packet is not a new detection. Keep new provenance, child work
+  // and errors, and periodically refresh activity without persisting the whole tab per segment.
+  if (owner && !owner.childUrls.includes(url) && !rejection && !o.elementId &&
+      owner.frameIds.includes(o.frameId) && owner.methods.includes(o.method) &&
+      (!o.documentId || owner.documentIds.includes(o.documentId)) &&
+      owner.lastSegmentAt !== undefined && (o.observedAt ?? Date.now()) - owner.lastSegmentAt < 30_000) return { state: s };
   const tab = structuredClone(old);
   if (!persistedText(url) || o.documentId !== undefined && !persistedText(o.documentId)) {
     dropped(tab, 1, 'value-limit'); return { state: replace(s, tab) };
@@ -189,6 +195,7 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   // The guard above guarantees classification for every newly created candidate.
   const item: MediaItem = existing ?? { id: url, url, instance: s.revision + 1, type: classification!.kind, status: classification!.status,
     methods: [], frameIds: [], documentIds: [], elementIds: [], firstSeen: now, lastSeen: now, variants: [], childUrls: [], segmentUrls: [], reason: classification!.reason };
+  if (owner && !owner.childUrls.includes(url)) item.lastSegmentAt = now;
   const hadNetworkEvidence = item.methods.includes('network');
   mergeProvenance(tab, item, { methods: [o.method], frameIds: [o.frameId], documentIds: o.documentId ? [o.documentId] : [],
     elementIds: o.elementId && persistedText(`${o.frameId}:${o.elementId}`) ? [`${o.frameId}:${o.elementId}`] : [], firstSeen: now, lastSeen: now });
