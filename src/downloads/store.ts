@@ -1,4 +1,5 @@
 import type { DownloadJob, DownloadPhase, DownloadState } from './model.ts';
+import { failureStages } from './model.ts';
 import { natural, onlyKeys, record, text, validSelection } from './validation.ts';
 
 export interface DownloadPersistence {
@@ -20,9 +21,10 @@ function validJob(value: unknown): value is DownloadJob {
     'tempFile', 'browserDownloadId', 'failure', 'attachment', 'saveIntent']) || value.version !== 1 || !id(value.id) || !id(value.requestId) ||
     !validSelection(value.selection) || !phases.includes(value.phase as DownloadPhase) ||
     !natural(value.createdAt) || !natural(value.updatedAt) || value.updatedAt < value.createdAt || !record(value.progress) ||
-    !onlyKeys(value.progress, ['phase', 'inputBytes', 'outputBytes', 'seconds', 'duration']) ||
+    !onlyKeys(value.progress, ['phase', 'inputBytes', 'outputBytes', 'seconds', 'duration', 'estimatedMediaBytes']) ||
     !['processing', 'finalizing'].includes(String(value.progress.phase)) || !natural(value.progress.inputBytes) || !natural(value.progress.outputBytes) ||
     !optional(value.progress.seconds, nonnegative) || !optional(value.progress.duration, nonnegative) ||
+    !optional(value.progress.estimatedMediaBytes, v => natural(v) && v > 0) ||
     !optional(value.tempFile, file => text(file, 200) && /^[a-z0-9][a-z0-9._-]*$/i.test(file) && !file.includes('..')) ||
     !optional(value.browserDownloadId, natural)) return false;
   const selection = value.selection, createdAt = value.createdAt, updatedAt = value.updatedAt;
@@ -34,7 +36,9 @@ function validJob(value: unknown): value is DownloadJob {
   if (!optional(value.saveIntent, s => record(s) && onlyKeys(s, ['objectUrl', 'attemptedAt']) &&
     typeof s.objectUrl === 'string' && /^blob:chrome-extension:\/\/[a-p]{32}\/[a-zA-Z0-9_-]{1,128}$/.test(s.objectUrl) &&
     natural(s.attemptedAt) && s.attemptedAt >= createdAt && s.attemptedAt <= updatedAt)) return false;
-  return optional(value.failure, failure => record(failure) && onlyKeys(failure, ['code', 'message']) &&
+  return optional(value.failure, failure => record(failure) && onlyKeys(failure, ['code', 'message', 'stage', 'httpStatus']) &&
+    optional(failure.stage, stage => failureStages.some(s => s === stage)) &&
+    optional(failure.httpStatus, status => natural(status) && status >= 400 && status <= 599) &&
     text(failure.code, 64) && /^[a-z0-9_-]+$/i.test(failure.code) && text(failure.message, 512) && !/\b(?:https?|blob|file):/i.test(failure.message));
 }
 

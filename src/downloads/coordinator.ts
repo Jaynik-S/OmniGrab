@@ -1,8 +1,8 @@
 import type { DownloadJob, DownloadSelection, DownloadStartRequest } from './model.ts';
-import type { DownloadHost } from './host-protocol.ts';
+import type { DownloadHost, HostStatus } from './host-protocol.ts';
 import type { DownloadAttachment } from './transport.ts';
 import { DownloadStore, isTerminalPhase } from './store.ts';
-import { failureMessage } from './errors.ts';
+import { downloadFailure, failureMessage } from './errors.ts';
 export type JobOutcome = { ok: true; job: DownloadJob } | { ok: false; error: { code: string; message: string }; job?: DownloadJob };
 export interface BrowserTransfer { id: number; url: string; state: 'in_progress' | 'complete' | 'interrupted'; }
 export interface CoordinatorDependencies {
@@ -24,7 +24,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
  let tail = Promise.resolve();
  let recoveryDelay = 500;
  const serial = <T>(work: () => Promise<T>): Promise<T> => { const next = tail.then(work); tail = next.then(()=>{},()=>{}); return next; };
- const error = (code: string, job?: DownloadJob): JobOutcome => ({ok:false,error:{code,message:code==='download-cleanup-pending'?'Download cleanup is still waiting for resource settlement. Recovery will retry automatically.':code.replaceAll('-',' ')},...(job ? {job} : {})});
+ const error = (code: string, job?: DownloadJob): JobOutcome => ({ok:false,error:{code,message:code==='download-cleanup-pending'?'Download cleanup is still waiting for resource settlement. Recovery will retry automatically.':failureMessage(code) ?? code.replaceAll('-',' ')},...(job ? {job} : {})});
  const readJob = async (id: string) => (await d.store.read()).jobs.find(j=>j.id===id);
  async function patch(id: string, update: (job: DownloadJob) => void) {
   // All coordinator mutations hold serial(). Do not emit storage changes for a readonly refresh.
@@ -40,7 +40,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   await d.host.cancel(job.id);
   if(job.attachment) {
    if(!unstarted&&!await d.detach(job)) {
-    await patch(job.id,j=>{j.failure??={code:'download-cleanup-pending',message:'Download cleanup is still waiting for resource settlement.'};});
+    await patch(job.id,j=>{j.failure??={code:'download-cleanup-pending',stage:'cleanup',message:'Download cleanup is still waiting for resource settlement.'};});
     return false;
    }
    await d.host.confirm(job.id,job.attachment.capability);
@@ -49,14 +49,19 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   await d.host.release(job);
   await patch(job.id,j=>{delete j.tempFile;if(j.failure?.code==='download-cleanup-pending')delete j.failure;});return true;
  }
- async function finish(job: DownloadJob, phase: 'complete'|'failed'|'interrupted'|'canceled', code?: string) {
-  job=await patch(job.id,j=>{j.phase=phase;if(code)j.failure={code,message:failureMessage(code) ?? code.replaceAll('-',' ')};});
+ async function finish(job: DownloadJob, phase: 'complete'|'failed'|'interrupted'|'canceled', code?: string, status?: HostStatus) {
+  // A failure notification may be the first snapshot after a worker flush. Persist it before releasing the host.
+  job=await patch(job.id,j=>{
+   if(status?.progress)j.progress=status.progress;
+   if(code)j.failure=downloadFailure(code,status?.stage);
+   j.phase=phase;
+  });
   return await cleanup(job);
  }
  async function browserState(job: DownloadJob): Promise<void> {
   const matches=await d.browser.search(job);
   if(matches.length!==1) {
-   await patch(job.id,j=>{j.phase='interrupted';j.failure={code:'download-save-uncertain',message:'Chrome save outcome is unknown. Resources are retained until its exact transfer can be reconciled.'};});
+   await patch(job.id,j=>{j.phase='interrupted';j.failure={code:'download-save-uncertain',stage:'saving',message:'Chrome save outcome is unknown. Resources are retained until its exact transfer can be reconciled.'};});
    return;
   }
   const item=matches[0]!;
@@ -87,7 +92,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
     const status=statuses.find(s=>s.jobId===active.id);
     if(!status)await finish(active,'interrupted','download-host-lost');
     else if(!status.started)await finish(active,'interrupted','download-bootstrap-interrupted');
-    else if(status.phase==='failed')await finish(active,status.error==='download-worker-lost'?'interrupted':'failed',status.error ?? 'download-processing-failed');
+    else if(status.phase==='failed')await finish(active,status.error==='download-worker-lost'?'interrupted':'failed',status.error ?? 'download-processing-failed',status);
     else if(status.phase==='ready-to-save' && status.objectUrl && status.tempFile) {
      const job=await patch(active.id,j=>{j.phase='ready-to-save';j.tempFile=status.tempFile;j.saveIntent={objectUrl:status.objectUrl!,attemptedAt:now()};if(status.progress)j.progress=status.progress;});
      // Intent is durable before the external side effect. Any uncertainty is reconciled, never replayed.

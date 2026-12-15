@@ -66,6 +66,30 @@ test('offscreen preserves a safe media failure code instead of replacing its cau
  t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});const f=await hostFixture(t),worker=await f.start();
  worker.onmessage({data:{type:'failed',error:'download-media-read-failed'}});await f.flush();
  const status=(await f.call({action:'status'})).value[0];assert.equal(status.phase,'failed');assert.equal(status.error,'download-media-read-failed');
+ assert.equal(status.stage,'media');
+ assert.equal(status.progress.estimatedMediaBytes,1024);
+ await f.call({action:'release',job:f.job});
+});
+
+test('offscreen keeps the estimate across late progress and preserves the finalization failure boundary',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});const f=await hostFixture(t),worker=await f.start();
+ const progress={phase:'finalizing',inputBytes:1600,outputBytes:1440,seconds:6,duration:6};
+ worker.onmessage({data:{type:'progress',progress}});
+ worker.onmessage({data:{type:'failed',error:'download-remux-failed'}});await f.flush();
+ const status=(await f.call({action:'status'})).value[0];
+ assert.equal(status.error,'download-remux-failed');
+ assert.equal(status.stage,'finalizing');
+ assert.deepEqual(status.progress,{...progress,estimatedMediaBytes:1024});
+ await f.call({action:'release',job:f.job});
+});
+
+test('offscreen retains a more precise byte total learned during a direct transfer',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});const f=await hostFixture(t),worker=await f.start();
+ const progress={phase:'processing',inputBytes:1300,outputBytes:1300,estimatedMediaBytes:1723};
+ worker.onmessage({data:{type:'progress',progress}});
+ worker.onmessage({data:{type:'failed',error:'download-direct-invalid'}});await f.flush();
+ const status=(await f.call({action:'status'})).value[0];
+ assert.deepEqual(status.progress,progress);
  await f.call({action:'release',job:f.job});
 });
 

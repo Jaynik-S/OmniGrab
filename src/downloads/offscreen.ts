@@ -2,10 +2,10 @@ import { createDownloadTransport } from './transport.ts';
 import { resolveDownloadPlan } from './plan.ts';
 import { OPFS_NAMESPACE } from './host-protocol.ts';
 import type { HostStatus } from './host-protocol.ts';
-import type { DownloadJob } from './model.ts';
+import type { DownloadFailureStage, DownloadJob } from './model.ts';
 import { watchWorker } from './worker-watchdog.ts';
 import { checkStorageBudget } from './storage.ts';
-import { processingFailureCode, safeFailureCode } from './errors.ts';
+import { failureStage, processingFailureCode, safeFailureCode } from './errors.ts';
 import { createChangeNotifier } from './change-notifier.ts';
 interface Session {
  job:DownloadJob;status:HostStatus;transport:ReturnType<typeof createDownloadTransport>;controller:AbortController;
@@ -47,9 +47,20 @@ async function workerRun(s:Session,plan:Awaited<ReturnType<typeof resolveDownloa
   worker.onerror=()=>finish(Error('download-worker-lost'));
   worker.onmessage=({data})=>{
    monitor.beat();if(data.type==='heartbeat')return;
-   if(data.type==='progress'){const previous=s.status.progress;if(!previous||data.progress.phase!==previous.phase||data.progress.inputBytes>previous.inputBytes||data.progress.outputBytes>previous.outputBytes||(data.progress.seconds??0)>(previous.seconds??0))progressMonitor.beat();const phaseChanged=previous?.phase!==data.progress.phase;s.status.progress=data.progress;s.changed.notify(phaseChanged);return;}
-   if(data.type==='complete'){if(!Number.isSafeInteger(data.result?.bytes)||data.result.bytes<=0){finish(Error('download-output-invalid'));return;}s.status.progress={phase:'finalizing',inputBytes:s.status.progress?.inputBytes??0,outputBytes:data.result.bytes,duration:data.result.duration};finish();return;}
-   if(data.type==='failed'){finish(Error(safeFailureCode(data.error) ?? 'download-remux-failed'));return;}
+   if(data.type==='progress'){
+    const previous=s.status.progress;
+    const phaseChanged=previous?.phase!==data.progress.phase;
+    if(!previous||phaseChanged||data.progress.inputBytes>previous.inputBytes||data.progress.outputBytes>previous.outputBytes||
+      (data.progress.seconds??0)>(previous.seconds??0))progressMonitor.beat();
+    s.status.progress={...data.progress,estimatedMediaBytes:data.progress.estimatedMediaBytes??previous?.estimatedMediaBytes};
+    s.changed.notify(phaseChanged);return;
+   }
+   if(data.type==='complete'){
+    if(!Number.isSafeInteger(data.result?.bytes)||data.result.bytes<=0){finish(Error('download-output-invalid'));return;}
+    s.status.progress={...s.status.progress,phase:'finalizing',inputBytes:s.status.progress?.inputBytes??0,outputBytes:data.result.bytes,duration:data.result.duration};
+    finish();return;
+   }
+   if(data.type==='failed'){finish(Error(safeFailureCode(data.error) ?? (s.job.selection.direct?'download-direct-failed':'download-remux-failed')));return;}
    if(data.type==='abort-fetch'){s.requests.get(data.id)?.abort();return;}
    if(data.type!=='fetch'||!Number.isSafeInteger(data.id)||s.requests.has(data.id)||s.requests.size>=128){finish(Error('download-worker-protocol-invalid'));return;}
    const controller=new AbortController();s.requests.set(data.id,controller);
@@ -67,18 +78,28 @@ async function workerRun(s:Session,plan:Awaited<ReturnType<typeof resolveDownloa
  });
 }
 async function run(s:Session) {
+ let operation:DownloadFailureStage='startup';
  try {
   await Promise.race([s.ready,new Promise<never>((_,reject)=>{const timer=setTimeout(()=>reject(Error('download-attachment-timeout')),5000);void s.ready.then(()=>clearTimeout(timer));})]);
   s.controller.signal.throwIfAborted();
+  operation=s.job.selection.direct?'selection':'playlist';
   const plan=await resolveDownloadPlan(s.job.selection,(input,init)=>{s.transport.grantManifests([input instanceof Request?input.url:String(input)]);return s.transport.fetch(input,init);},s.controller.signal);
+  s.status.progress={phase:'processing',inputBytes:0,outputBytes:0,duration:plan.duration,estimatedMediaBytes:plan.estimatedMediaBytes};
+  operation='storage';
   await checkStorageBudget(plan.estimatedMediaBytes,()=>navigator.storage.estimate());s.controller.signal.throwIfAborted();
+  operation=s.job.selection.direct?'media':'remux';
   s.transport.grantResources(plan.resources);s.status.phase='processing';s.changed.notify(true);
   await workerRun(s,plan);s.controller.signal.throwIfAborted();
+  operation='finalizing';
   // Engine fulfillment guarantees flush + exclusive handle close before getFile().
   const file=await (await (await directory()).getFileHandle(s.job.tempFile!)).getFile();
   if(file.size!==s.status.progress?.outputBytes||file.size===0)throw Error('download-output-invalid');
   s.status.objectUrl=URL.createObjectURL(file);s.status.tempFile=s.job.tempFile;s.status.phase='ready-to-save';
- }catch(error){s.status.phase='failed';s.status.error=processingFailureCode(error);}
+ }catch(error){
+  s.status.phase='failed';
+  s.status.error=processingFailureCode(error);
+  s.status.stage=failureStage(s.status.error,s.status.progress?.phase==='finalizing'?'finalizing':operation);
+ }
  finally{s.changed.notify(true);}
 }
 async function stop(s:Session) {

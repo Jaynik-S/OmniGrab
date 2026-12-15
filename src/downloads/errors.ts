@@ -1,4 +1,5 @@
 import { safeStorageCode, storageFailureMessage } from './storage.ts';
+import type { DownloadFailure, DownloadFailureStage } from './model.ts';
 
 const messages: Record<string,string> = {
  'download-playlist-fetch-failed':'The playlist could not be retrieved. Reload the source page and retry.',
@@ -58,6 +59,27 @@ export function failureMessage(code: string): string | undefined {
  const http=httpCode.exec(code);
  if(http)return `The ${http[1]} server returned HTTP ${http[2]}. Refresh the source page and retry.`;
  return storageFailureMessage(code);
+}
+/** Preserve the enclosing operation for shared transport failures such as timeouts. */
+export function failureStage(code: string, operation: DownloadFailureStage = 'remux'): DownloadFailureStage {
+ if(safeStorageCode(code))return 'storage';
+ if(code.startsWith('download-playlist-')||code.startsWith('download-hls-'))return 'playlist';
+ if(code.startsWith('download-media-')||code.startsWith('download-direct-'))return 'media';
+ if(['download-stale-selection','download-video-unavailable','download-audio-unavailable'].includes(code))return 'selection';
+ if(['download-host-start-failed','download-bootstrap-interrupted','download-attachment-timeout'].includes(code))return 'startup';
+ if(code==='download-browser-interrupted')return 'saving';
+ if(code==='download-output-invalid')return 'finalizing';
+ if(transportFailures.has(code)||['download-network-error','download-timeout','download-fetch-failed','download-worker-fetch-failed'].includes(code))
+  return operation==='playlist'||operation==='startup'?operation:'media';
+ return operation;
+}
+
+export function downloadFailure(value: unknown, operation?: DownloadFailureStage): DownloadFailure {
+ const code=safeFailureCode(value) ?? 'download-processing-failed';
+ const detail: DownloadFailure={code,message:failureMessage(code)!,stage:failureStage(code,operation)};
+ const http=httpCode.exec(code);
+ if(http)detail.httpStatus=Number(http[2]);
+ return detail;
 }
 export function processingFailureCode(error: unknown, fallback='download-processing-failed'): string {
  if(error instanceof Error && error.name==='TimeoutError')return 'download-timeout';
