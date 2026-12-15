@@ -2,15 +2,15 @@
 
 ## 📖 Project overview
 
-OmniGrab is a Chrome extension that finds media on the current page and saves supported HLS videos as MP4. It combines network observations, page media elements, Resource Timing, and manifest parsing to identify sources and available qualities.
+OmniGrab is a Chrome extension that finds media on the current page and saves supported HLS videos and direct MP4 files. It combines network observations, page media elements, Resource Timing, and manifest parsing to identify sources and available qualities.
 
-Downloads run entirely in the browser. The extension preserves the original H.264 video and AAC audio by remuxing them into MP4, without re-encoding or a native companion app.
+Downloads run entirely in the browser. OmniGrab remuxes supported HLS video and audio into MP4 without re-encoding. For direct MP4s it copies the original bytes and checks the staged file before saving. No native companion app is required.
 
 ## ✨ Features
 
 - Detect direct media files, HLS playlists, and DASH manifests.
 - Show available qualities, duration, dimensions, and source evidence when available.
-- Select a supported HLS quality and edit the output filename.
+- Save a direct MP4 or select an HLS quality and edit the output filename.
 - Track downloads across popup closure, with cancel, retry, and download-again controls.
 - Copy source URLs and inspect technical details on demand.
 - Rescan dynamic pages and media inside frames and open shadow roots.
@@ -43,13 +43,15 @@ After changing extension code, run `npm.cmd run build`, reload the extension, an
 
 1. Open a video page and start playback so Chrome requests the media.
 2. Open OmniGrab. Use **Rescan** if the source has not appeared.
-3. For a supported HLS source, choose a quality and edit the `.mp4` filename if needed.
-4. Click **Download** and keep the originating page open. You can close the popup and reopen it to check progress or cancel.
+3. Choose the video by duration or file size. A page can load both a short clip and a full video. For HLS, choose a quality when available. **Source** means there is one playlist to save.
+4. Edit the filename if needed, click **Download MP4**, and keep the originating page open. You can close the popup and reopen it to check progress or cancel.
 5. Wait for **Saved by Chrome**, then find the MP4 in Chrome's downloads. Use **Retry** after a failed attempt, or **Download again** for another copy.
 
 Refreshing or navigating the page clears its earlier failed/interrupted downloads once cleanup finishes. Saved history and other tabs are preserved. Downloads still active in Chrome retain their save state.
 
-Transient media reads retry automatically, and cleanup recovery keeps queued downloads moving. See [HLS reliability and verification](docs/HLS_DOWNLOAD_RELIABILITY.md) for the tested scenarios and limits.
+An unknown total size is normal for some playlists. OmniGrab checks browser storage before starting and enforces a limit as it writes. Transient HLS reads retry automatically. If a download fails, look beside its button for the reason or open **Download details** for the job ID, failure stage, HTTP status when available, and byte counts.
+
+See [download comparisons and reproduction steps](docs/DOWNLOAD_PARITY.md) and [HLS recovery tests](docs/HLS_DOWNLOAD_RELIABILITY.md).
 
 Rescan checks current media elements and resource history and retries failed manifest probes. It does not start playback or force fresh network requests.
 
@@ -59,7 +61,7 @@ Detection and downloading have different coverage:
 
 | Source | Detection | Download support |
 | --- | --- | --- |
-| Direct files, including MP4 and WebM | Network metadata and loaded media elements | Not implemented |
+| Direct files, including MP4 and WebM | Network metadata and loaded media elements | Confirmed, unprotected MP4 video. Files over 64 MiB require HTTP range support |
 | HLS (`.m3u8`) | Master/media playlists, qualities, duration, and protection indicators | Supported unprotected VOD with H.264 video and AAC audio |
 | DASH (`.mpd`) | Representations, metadata, and segment relationships | Not implemented |
 | Blob / Media Source Extensions | Local playback context; remote sources are detected separately | No direct blob/MSE capture |
