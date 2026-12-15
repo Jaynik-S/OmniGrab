@@ -8,12 +8,13 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { fixtures, scratch } from './download-fixtures.ts';
+import { targets, sleep, until, connectTarget } from './browser/popup-cdp.mjs';
 
 const output = path.resolve('.cache/download-popup', `native-${Date.now()}-${process.pid}`);
 await mkdir(output, { recursive: true });
 if (!existsSync(path.join(scratch, 'mux720/list.m3u8')) || !existsSync(path.join(scratch, 'ts1080/list.m3u8'))) fixtures();
 const report = { started: new Date().toISOString(), output, cases: [], errors: [] };
-const sockets = new Set(), timers = new Set(), targets = new Set();
+const sockets = new Set(), timers = new Set();
 let context, origin, slow = true;
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://fixture.test');
@@ -44,36 +45,6 @@ const server = createServer((req, res) => {
 server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 origin = `http://127.0.0.1:${server.address().port}`;
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, predicate, label, timeout = 30000) {
-  const deadline = Date.now() + timeout; let last;
-  while (Date.now() < deadline) { last = await fn(); if (predicate(last)) return last; await sleep(80); }
-  throw Error('Timeout ' + label + ': ' + JSON.stringify(last));
-}
-async function connectTarget(port, url) {
-  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(target => target.url === url), Boolean, 'DevTools target');
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
-  let id = 0; const pending = new Map(); targets.add(socket);
-  const rejectPending = () => { for (const command of pending.values()) { clearTimeout(command.timer); command.reject(Error('DevTools target closed')); } pending.clear(); };
-  socket.addEventListener('close', () => { rejectPending(); targets.delete(socket); });
-  socket.addEventListener('error', rejectPending);
-  socket.addEventListener('message', event => {
-    const value = JSON.parse(event.data), command = pending.get(value.id); if (!command) return;
-    clearTimeout(command.timer); pending.delete(value.id);
-    value.error ? command.reject(Error(JSON.stringify(value.error))) : command.resolve(value.result);
-  });
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    if (socket.readyState !== 1) { reject(Error('DevTools target closed')); return; }
-    const n = ++id;
-    const timer = setTimeout(() => { pending.delete(n); reject(Error('DevTools command timeout: ' + method)); }, 10000);
-    pending.set(n, { resolve, reject, timer }); socket.send(JSON.stringify({ id: n, method, params }));
-  });
-  return { send, close: () => socket.close(), async evaluate(fn, arg) {
-    const result = await send('Runtime.evaluate', { expression: '(' + fn.toString() + ')(' + JSON.stringify(arg) + ')', awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails)); return result.result.value;
-  } };
-}
 try {
   const profile = await mkdtemp(path.join(tmpdir(), 'owned-download-popup-')); report.profile = profile;
   // Use native Chrome filename determination with this owned profile's download preferences.

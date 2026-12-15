@@ -15,9 +15,10 @@ const mediaFailures=process.argv.includes('--media-failures');
 const refreshFailures=process.argv.includes('--refresh-failures');
 const reliability=process.argv.includes('--hls-reliability');
 const longDirectory=path.resolve(process.env.OMNIGRAB_LONG_HLS_DIR??'.cache/hls-reliability-source');
-if(reliability&&!existsSync(path.join(longDirectory,'list.m3u8'))){
+const missingGeneratedInit=!process.env.OMNIGRAB_LONG_HLS_DIR&&!existsSync(path.join(longDirectory,'init.mp4'));
+if(reliability&&(!existsSync(path.join(longDirectory,'list.m3u8'))||missingGeneratedInit)){
  await mkdir(longDirectory,{recursive:true});
- execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=blue:size=480x270:rate=30:duration=3424','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=3424','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','120','-c:a','aac','-b:a','32k','-ac','2','-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_segment_type','fmp4','-hls_segment_filename',path.join(longDirectory,'part%d.m4s'),path.join(longDirectory,'list.m3u8')],{stdio:'pipe'});
+ execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=blue:size=480x270:rate=30:duration=3424','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=3424','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','120','-c:a','aac','-b:a','32k','-ac','2','-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_segment_type','fmp4','-hls_segment_filename',path.join(longDirectory,'part%d.m4s'),path.join(longDirectory,'list.m3u8')],{cwd:longDirectory,stdio:'pipe'});
 }
 const initialRange=`bytes=0-${4*1024*1024-1}`;
 const selectedPaths=new Set(['/mux720/init.mp4','/mux720/part0.m4s','/mux720/part1.m4s','/mux720/part2.m4s']);
