@@ -14,6 +14,19 @@ export function mediaPath(path: string): boolean {
   return !part.test(path) && (directFile.test(path) || /\.(?:m3u8|mpd)$/i.test(path));
 }
 
+/** An MP4 candidate still needs track and byte validation before Chrome receives a file. */
+export function directMp4(item: MediaItem): boolean {
+  if (item.type !== 'direct' || item.status !== 'confirmed' || item.protected || item.live || audioOnly(item) ||
+      item.variants.length || item.bytes !== undefined && (!Number.isSafeInteger(item.bytes) || item.bytes <= 0)) return false;
+  const path = item.url.split(/[?#]/, 1)[0];
+  if ([path, item.filename ?? ''].some(name => part.test(name) || fragment.test(name))) return false;
+  const mime = item.mime?.split(';', 1)[0].trim().toLowerCase();
+  if (mime === 'video/mp4' || mime === 'video/x-m4v') return true;
+  if (mime && !/^(?:application\/(?:mp4|octet-stream)|binary\/octet-stream)$/.test(mime)) return false;
+  return /\.(?:mp4|m4v)$/i.test(path) || /\.(?:mp4|m4v)$/i.test(item.filename ?? '') ||
+    !!(mime === 'application/mp4' && item.width && item.height);
+}
+
 function extension(path: string) {
   if (/\.m3u8$/i.test(path)) return 'hls';
   if (/\.mpd$/i.test(path)) return 'dash';

@@ -63,7 +63,7 @@ h3 { font-size: 16px; font-weight: 800; line-height: 1.4; letter-spacing: -.015e
 .error { padding: 9px 10px; border-radius: 8px; background: #fbede3; color: var(--error); font-size: 12px; overflow-wrap: anywhere; }
 .error:empty { display: none; }
 .download-controls { display: grid; grid-template-columns: minmax(0, 1fr) 96px; gap: 10px; margin: 15px 0 12px; }
-.download-controls .output, .download-controls .error, .download-unavailable { grid-column: 1 / -1; }
+.download-controls .output, .download-controls .error, .download-controls .direct-filename, .download-unavailable { grid-column: 1 / -1; }
 .download-controls p { margin: 0; }
 .download-controls .output { margin-bottom: 1px; font-size: 11px; color: var(--muted); }
 .download-controls label { display: grid; gap: 5px; min-width: 0; color: var(--muted); font-size: 11px; font-weight: 700; }

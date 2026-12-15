@@ -25,7 +25,7 @@ export function createDownloadTransport(options: { jobId: string; selection: Dow
   let port: chrome.runtime.Port | undefined, ready = false, poisoned = false, counter = 0;
   let pending: DownloadAttachment | undefined, attachmentCapability: string | undefined;
   const quarantinedReleases: Array<() => void> = [];
-  const manifestUrls = new Set(initial.map(g => g.url));
+  const manifestUrls = new Set(options.selection.direct ? [] : initial.map(g => g.url));
   const provenPageOrigins = new Set<string>();
   let readyResolve: (() => void) | undefined;
   const changeQueued = (delta: number) => {

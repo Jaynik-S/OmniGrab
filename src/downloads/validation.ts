@@ -1,4 +1,4 @@
-import { audioOnly } from '../core/classify.ts';
+import { audioOnly, directMp4 } from '../core/classify.ts';
 import type { Snapshot, Variant } from '../core/model.ts';
 import { normalizeUrl } from '../core/identity.ts';
 import type { DownloadSelection, DownloadStartRequest } from './model.ts';
@@ -27,7 +27,10 @@ export function safeFilename(value: string): string {
 
 export function validSelection(value: unknown): value is DownloadSelection {
   return record(value) && onlyKeys(value, ['tabId', 'epoch', 'mediaId', 'instance', 'pageUrl', 'frameId', 'documentId',
-    'sourceUrl', 'videoUrl', 'audioUrl', 'requestedVariantId', 'width', 'height', 'filename', 'output']) &&
+    'sourceUrl', 'videoUrl', 'audioUrl', 'requestedVariantId', 'width', 'height', 'filename', 'output', 'direct']) &&
+    optional(value.direct, direct => record(direct) && onlyKeys(direct, ['bytes']) &&
+      optional(direct.bytes, size => natural(size) && size > 0) && value.sourceUrl === value.videoUrl &&
+      value.audioUrl === undefined && value.requestedVariantId === undefined) &&
     natural(value.tabId) && natural(value.epoch) && text(value.mediaId, 16_384) && natural(value.instance) &&
     httpUrl(value.pageUrl) && natural(value.frameId) && text(value.documentId, 1024) && httpUrl(value.sourceUrl) &&
     httpUrl(value.videoUrl) && optional(value.audioUrl, httpUrl) && optional(value.requestedVariantId, value => text(value, 128)) && optional(value.width, dimension) &&
@@ -46,8 +49,10 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
       (item.instance ?? 0) !== request.instance) throw new Error('Stale download request');
   const frameId = item.frameIds.find(frame => natural(frame) && text(tab.documents[frame], 1024) && item.documentIds.includes(tab.documents[frame]));
   if (frameId === undefined) throw new Error('Stale download document');
-  if (item.type !== 'hls' || audioOnly(item) || item.status !== 'confirmed' || item.protected !== false || item.live === true ||
-      !httpUrl(item.url) || !httpUrl(tab.url)) throw new Error('Source is not eligible for download');
+  const direct = directMp4(item);
+  if (!httpUrl(item.url) || !httpUrl(tab.url) || !direct &&
+      (item.type !== 'hls' || audioOnly(item) || item.status !== 'confirmed' || item.protected !== false || item.live === true))
+    throw new Error('Source is not eligible for download');
   let variant: Variant | undefined;
   if (request.variantId !== undefined) {
     variant = item.variants.find(v => v.id === request.variantId);
@@ -63,6 +68,7 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
     tabId: tab.id, epoch: tab.epoch, mediaId: item.id, instance: request.instance,
     pageUrl: tab.url, frameId, documentId: tab.documents[frameId], sourceUrl: item.url,
     videoUrl: variant?.url ?? item.url, filename: safeFilename(request.filename ?? item.title?.slice(0, 255) ?? 'video.mp4'), output: 'mp4',
+    ...(direct ? { direct: { bytes: item.bytes } } : {}),
     ...(request.variantId !== undefined ? { requestedVariantId: request.variantId } : {}),
     ...(audio?.url ? { audioUrl: audio.url } : {}),
     ...(variant?.width !== undefined ? { width: variant.width } : {}),

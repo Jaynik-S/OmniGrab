@@ -1,4 +1,5 @@
 import type { MediaItem, TabState } from '../core/model.ts';
+import { directMp4 } from '../core/classify.ts';
 import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
 import type { JobOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
@@ -37,12 +38,14 @@ function sourceKey(tab: TabState, item: MediaItem): string {
 }
 function unavailable(item: MediaItem, tab: TabState): string | undefined {
   if (item.type === 'blob' || !httpUrl(item.url)) return 'A local blob is not a downloadable remote source.';
-  if (item.type !== 'hls') return 'MP4 output currently supports HLS sources only.';
+  if (item.type === 'direct' && !directMp4(item)) return 'Only confirmed, complete MP4 video files can be saved directly.';
+  if (item.type !== 'hls' && item.type !== 'direct') return 'MP4 output supports HLS and direct MP4 video files.';
+  if (!item.frameIds.some(frame => item.documentIds.includes(tab.documents[frame]))) return 'The source document is no longer available. Rescan the page.';
+  if (item.type === 'direct') return;
   if (item.status !== 'confirmed') return 'Confirm the HLS source before downloading.';
   if (item.protected === true) return 'Protected media is not supported.';
   if (item.protected !== false) return 'Source protection has not been checked yet.';
   if (item.live === true) return 'Live HLS is not supported; a complete VOD source is required.';
-  if (!item.frameIds.some(frame => item.documentIds.includes(tab.documents[frame]))) return 'The source document is no longer available. Rescan the page.';
   if (item.variants.length && !item.variants.some(v => v.kind === 'video' && httpUrl(v.url))) return 'No supported video rendition was confirmed.';
 }
 function getState(target: HTMLElement, options: DownloadViewOptions, redraw: () => void): ViewState {
@@ -99,7 +102,8 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       const section = element(document, 'section', undefined, 'download-controls');
       const reason = unavailable(item, tab);
       if (reason) { section.append(element(document, 'p', reason, 'download-unavailable muted')); return section; }
-      section.append(element(document, 'p', 'Output: MP4 · Original video and audio', 'output'));
+      const direct = item.type === 'direct';
+      section.append(element(document, 'p', direct ? 'Output: MP4 · Original file' : 'Output: MP4 · Original video and audio', 'output'));
       const key = sourceKey(tab, item);
       const variants = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
@@ -125,7 +129,8 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       }
       quality.disabled = !variants.length && !selectedUnavailable();
       quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
-      qualityLabel.append(quality); section.append(qualityLabel);
+      if (direct) filenameLabel.className = 'direct-filename';
+      else { qualityLabel.append(quality); section.append(qualityLabel); }
       const selectionMessage = element(document, 'p', undefined, 'download-unavailable muted');
       section.append(selectionMessage);
       const button = element(document, 'button', 'Download MP4', 'download-start') as HTMLButtonElement;
@@ -177,9 +182,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         article.append(element(document, 'p', `${sameSource ? 'Current source' : 'Earlier / other source'} · MP4${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const technical = element(document, 'details', undefined, 'job-details');
         technical.append(element(document, 'summary', 'Download details'),
-          element(document, 'p', `Tab ${job.selection.tabId} · HLS to MP4${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
+          element(document, 'p', `Tab ${job.selection.tabId} · ${job.selection.direct ? 'Direct MP4' : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const phase = job.phase === 'processing' && job.progress.phase === 'finalizing' ? 'Finalizing MP4' : {
-          queued: 'Queued', resolving: 'Resolving HLS', processing: 'Processing media', 'ready-to-save': 'Preparing browser save',
+          queued: 'Queued', resolving: job.selection.direct ? 'Preparing file' : 'Resolving HLS', processing: job.selection.direct ? 'Copying media' : 'Processing media', 'ready-to-save': 'Preparing browser save',
           saving: 'Saving in Chrome', complete: 'Saved by Chrome', canceled: 'Canceled', interrupted: 'Interrupted', failed: 'Failed',
         }[job.phase];
         article.append(element(document, 'p', phase, 'job-phase'));
