@@ -1,3 +1,4 @@
+import { renderPreviews } from './previews.ts';
 import { audioOnly } from '../core/classify.ts';
 import type { MediaItem, TabState, Variant } from '../core/model.ts';
 import { downloadView } from './download-view.ts';
@@ -183,4 +184,5 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     }
   }
   document.documentElement.scrollTop = scrollTop;
+  renderPreviews(target, tab, primary.length === 1);
 }

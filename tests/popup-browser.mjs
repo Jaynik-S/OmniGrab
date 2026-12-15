@@ -20,7 +20,10 @@ const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://fixture.test');
   if (url.pathname === '/watch') {
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<!doctype html><title>Owned popup fixture</title><video src="/master.m3u8"></video>'); return;
+    res.end('<!doctype html><title>Owned popup fixture</title><video src="/master.m3u8" poster="/cover.png"></video>'); return;
+  }
+  if (url.pathname === '/cover.png') {
+    res.writeHead(200, { 'content-type': 'image/png' }).end(readFileSync('extension/icons/omnigrab-128.png')); return;
   }
   if (url.pathname === '/master.m3u8') {
     res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' });
@@ -76,6 +79,8 @@ try {
   };
   const controls = await until(() => popup.evaluate(() => [...document.querySelectorAll('.primary-media article')].map(article => ({ title: article.querySelector('h3').textContent, options: [...article.querySelectorAll('select option')].map(option => option.textContent), ready: !!article.querySelector('.download-start') }))), rows => rows.some(row => row.ready && row.options.includes('720p') && row.options.includes('1080p')), 'actual controls');
   report.cases.push({ id: 'real-two-quality-action-popup', controls });
+  await until(() => popup.evaluate(() => document.querySelector('.primary-media .preview')?.style.backgroundImage.includes('data:image/png')), Boolean, 'filtered HLS poster', 5000);
+  await capture('00-dusk');
   const chosen = await popup.evaluate(() => {
     const article = [...document.querySelectorAll('.primary-media article')].find(article => article.querySelectorAll('select option').length === 2);
     const quality = article.querySelector('select'); quality.value = [...quality.options].find(option => option.textContent === '720p').value; quality.dispatchEvent(new Event('change', { bubbles: true }));
@@ -114,6 +119,8 @@ try {
   await popup.evaluate(() => { setTimeout(() => window.close(), 50); return true; }); await sleep(150); popup.close();
   await openPopup();
   const reopened = await until(() => popup.evaluate(id => { const job = document.querySelector(`[data-job-id="${id}"]`); return job && { text: job.textContent, phase: job.querySelector('.job-phase').textContent }; }, firstId), job => job?.phase === 'Processing media', 'current job after popup reopening');
+  assert.equal(await popup.evaluate(() => document.querySelector('.download-jobs').open), false);
+  await popup.evaluate(() => document.querySelector('.download-jobs > summary').click());
   await popup.evaluate(id => document.querySelector(`[data-job-id="${id}"]`).scrollIntoView(), firstId);
   report.cases.push({ id: 'close-reopen-current-job', reopened, screenshot: await capture('02-reopened') });
   await popup.evaluate(id => document.querySelector(`[data-job-id="${id}"] .download-cancel`).click(), firstId);

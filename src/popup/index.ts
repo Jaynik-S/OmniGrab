@@ -1,3 +1,4 @@
+import { clearPreviews } from './previews.ts';
 import { renderSnapshot } from './view.ts';
 import type { SnapshotResponse } from './view.ts';
 import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
@@ -74,6 +75,7 @@ async function refresh() {
 
 rescan.addEventListener('click', async () => {
   if (tabId === undefined) return;
+  clearPreviews();
   rescan.disabled = true;
   status.textContent = 'Scanning this page…';
   try {
@@ -107,6 +109,7 @@ async function open() {
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (current !== activationId) return;
     if (active?.id === undefined) throw new Error('No active browser tab');
+    clearPreviews();
     tabId = active.id;
     snapshot = { revision: 0 };
     render();
