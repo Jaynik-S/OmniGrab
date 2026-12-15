@@ -294,6 +294,13 @@ export class RemuxReadCache {
           let timer: ReturnType<typeof setTimeout> | undefined;
           try { await this.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, delay); }), signal); }
           finally { clearTimeout(timer); }
+          // On a failing connection, let the in-use reads recover before
+          // spending another request on each prefetched fragment. Only wait
+          // on active demand, which can never be demoted to speculation.
+          if (read.speculative) {
+            const demand = [...this.pending.values()].filter(other => other.active && !other.speculative);
+            if (demand.length) await this.wait(Promise.allSettled(demand.map(other => other.promise)), signal);
+          }
         }
       }
     } catch (error) {

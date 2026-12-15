@@ -684,3 +684,19 @@ test('reads of the same object cannot combine different lengths, ETags or modifi
     } finally {cache.dispose();await cache.settled();}
   }
 });
+
+test('a failed foreground window does not multiply retries across speculative fragments', async () => {
+  const urls = ['current','second','third'].map(name=>base+name+'.m4s');
+  const requests: string[] = [];
+  const source=new RemuxSourceAdapter(plan(urls.map(url=>({url}))), async input=>{
+    requests.push(String(input));
+    return new Response(new ReadableStream({pull(stream){stream.error(new TypeError('connection dropped'));}}),
+      {status:206,headers:{'Content-Range':'bytes 0-15/16','Content-Length':'16'}});
+  },new AbortController().signal,()=>{},{readWindowBytes:16});
+  try {
+    await assert.rejects(read(source,urls[0]),/download-media-read-failed/);
+    await source.settled();
+    assert.deepEqual(urls.map(url=>requests.filter(request=>request===url).length),[3,1,1]);
+    assert.equal(source.metrics.active,0);
+  } finally {source.dispose();await source.settled();}
+});
