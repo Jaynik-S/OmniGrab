@@ -18,14 +18,20 @@ export function storageIoError(error: unknown): Error {
     'download-storage-quota-exceeded' : 'download-storage-write-failed');
 }
 /** Approximate origin quota only; does not measure free physical disk or the Downloads volume. */
-export async function checkStorageBudget(mediaBytes: number | undefined, estimate: () => Promise<StorageEstimate>): Promise<void> {
-  const budget = Math.ceil((mediaBytes ?? NaN) * 2.5) + 16 * 1024 * 1024;
-  if (!Number.isSafeInteger(mediaBytes) || mediaBytes! <= 0 || !Number.isSafeInteger(budget))
+export async function checkStorageBudget(mediaBytes: number | undefined, estimate: () => Promise<StorageEstimate>): Promise<number> {
+  // Media playlists need not include a bitrate or byte ranges. Keep the same
+  // margin in both directions and enforce the measured ceiling at every write.
+  const reserve = 16 * 1024 * 1024;
+  const copies = 2.5;
+  if (mediaBytes !== undefined && (!Number.isSafeInteger(mediaBytes) || mediaBytes <= 0 ||
+      !Number.isSafeInteger(Math.ceil(mediaBytes * copies) + reserve)))
     throw Error('download-storage-budget-unknown');
   let capacity: StorageEstimate;
   try { capacity = await estimate(); } catch { throw Error('download-storage-estimate-unavailable'); }
   const { quota, usage } = capacity ?? {};
   if (!Number.isSafeInteger(quota) || quota! < 0 || !Number.isSafeInteger(usage) || usage! < 0)
     throw Error('download-storage-estimate-unavailable');
-  if (quota! - usage! < budget) throw Error('download-storage-insufficient');
+  const limit = Math.floor((quota! - usage! - reserve) / copies);
+  if (limit < (mediaBytes ?? 1)) throw Error('download-storage-insufficient');
+  return limit;
 }

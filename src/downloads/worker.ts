@@ -36,7 +36,7 @@ scope.onmessage=({data})=>{
   let directory: FileSystemDirectoryHandle;
   try { directory=await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_NAMESPACE,{create:true}); }
   catch(error) { throw storageIoError(error); }
-  const output=await createOpfsOutput(directory,data.tempFile);
+  const output=await createOpfsOutput(directory,data.tempFile,data.outputLimit);
   const options={fetcher,output,signal:lifetime.signal,onProgress:progress.push};
   const result=plan.selection?.direct ?
     await copyDirectMp4(plan,options,async()=> (await directory.getFileHandle(data.tempFile)).getFile()) :

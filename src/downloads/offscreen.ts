@@ -29,7 +29,7 @@ chrome.runtime.onConnect.addListener(port=>{
  const s=session;if(!s){port.disconnect();return;}
  void s.transport.acceptPort(port).then(accepted=>{if(accepted)s.accept();else port.disconnect();},()=>{port.disconnect();s.controller.abort();});
 });
-async function workerRun(s:Session,plan:Awaited<ReturnType<typeof resolveDownloadPlan>>) {
+async function workerRun(s:Session,plan:Awaited<ReturnType<typeof resolveDownloadPlan>>,outputLimit:number) {
  const worker=new Worker(chrome.runtime.getURL('download-worker.js'),{type:'module'});s.worker=worker;
  await new Promise<void>((resolve,reject)=>{
   let cancelTimer:ReturnType<typeof setTimeout>|undefined;
@@ -74,7 +74,7 @@ async function workerRun(s:Session,plan:Awaited<ReturnType<typeof resolveDownloa
     }catch(error) {s.requests.delete(data.id);if(s.worker)worker.postMessage({type:'response',id:data.id,error:processingFailureCode(error,'download-fetch-failed')});}
    })();
   };
-  worker.postMessage({type:'run',plan,tempFile:s.job.tempFile});if(s.controller.signal.aborted)abort();
+  worker.postMessage({type:'run',plan,outputLimit,tempFile:s.job.tempFile});if(s.controller.signal.aborted)abort();
  });
 }
 async function run(s:Session) {
@@ -86,10 +86,10 @@ async function run(s:Session) {
   const plan=await resolveDownloadPlan(s.job.selection,(input,init)=>{s.transport.grantManifests([input instanceof Request?input.url:String(input)]);return s.transport.fetch(input,init);},s.controller.signal);
   s.status.progress={phase:'processing',inputBytes:0,outputBytes:0,duration:plan.duration,estimatedMediaBytes:plan.estimatedMediaBytes};
   operation='storage';
-  await checkStorageBudget(plan.estimatedMediaBytes,()=>navigator.storage.estimate());s.controller.signal.throwIfAborted();
+  const outputLimit=await checkStorageBudget(plan.estimatedMediaBytes,()=>navigator.storage.estimate());s.controller.signal.throwIfAborted();
   operation=s.job.selection.direct?'media':'remux';
   s.transport.grantResources(plan.resources);s.status.phase='processing';s.changed.notify(true);
-  await workerRun(s,plan);s.controller.signal.throwIfAborted();
+  await workerRun(s,plan,outputLimit);s.controller.signal.throwIfAborted();
   operation='finalizing';
   // Engine fulfillment guarantees flush + exclusive handle close before getFile().
   const file=await (await (await directory()).getFileHandle(s.job.tempFile!)).getFile();
