@@ -6,9 +6,9 @@ import { scratch, fixtures } from '../download-fixtures.ts';
 
 // Generated media only. The long case has the observed segment count, cadence,
 // map, playlist type, legacy metadata and lack of a master/bitrate estimate.
-export function generateVod(long) {
+export function generateVod(long, signed = false) {
   if (!existsSync(resolve(scratch, 'mux720/list.m3u8'))) fixtures();
-  for (const mode of ['short', 'range', ...(long ? ['long'] : [])]) {
+  for (const mode of ['short', 'range', ...(long ? ['long'] : []), ...(signed ? ['signed'] : [])]) {
     const dir = resolve(scratch, mode==='long' ? 'long434' : mode);
     mkdirSync(dir, { recursive: true });
     if (existsSync(resolve(dir, 'list.m3u8'))) continue;
@@ -18,7 +18,9 @@ export function generateVod(long) {
       '-f','lavfi','-i',`sine=frequency=500:sample_rate=48000:duration=${duration}`, '-c:v','libx264','-threads','4',
       '-pix_fmt','yuv420p','-preset','veryfast','-crf','32','-g','144','-keyint_min','1','-sc_threshold','0','-force_key_frames','expr:gte(t,n_forced*6)',
       '-c:a','aac','-ac','2','-b:a','80k','-f','hls','-hls_segment_type','fmp4','-hls_time','6',
-      '-hls_playlist_type','vod', ...(mode === 'range' ? ['-hls_flags','single_file'] : []), 'list.m3u8'], {cwd:dir});
+      '-hls_playlist_type','vod', ...(mode === 'range' ? ['-hls_flags','single_file'] : []),
+      ...(mode === 'signed' ? ['-start_number','1','-hls_segment_options','movflags=+negative_cts_offsets:use_editlist=0'] : []),
+      'list.m3u8'], {cwd:dir});
   }
   if (!existsSync(resolve(scratch, 'clip.mp4')))
     execFileSync('ffmpeg', ['-v','error','-y','-i','short/list.m3u8','-c','copy','-movflags','faststart','clip.mp4'],{cwd:scratch});
@@ -52,14 +54,14 @@ export async function serveVod() {
     if (scenario === 'unavailable' && file.endsWith('.m4s')) return res.writeHead(503).end();
     if (scenario === 'retry' && file.endsWith('.m4s') && requests.filter(e=>e.path===pathname).length === 1)
       return res.writeHead(503).end();
-    const root = scenario === 'long' ? 'long434' : ['range','ts720','video1080','audio'].includes(scenario) ? scenario : 'short';
+    const root = scenario === 'long' ? 'long434' : ['signed','range','ts720','video1080','audio'].includes(scenario) ? scenario : 'short';
     const path = resolve(scratch, file === 'clip.mp4' ? file : root + '/' + file.replace(/^nested\//,''));
     const type = {'.m3u8':'application/vnd.apple.mpegurl','.ts':'video/mp2t','.mp4':'video/mp4','.m4s':'video/iso.segment'}[extname(file)];
     if (!type || !existsSync(path)) return res.writeHead(404).end();
     let bytes = readFileSync(path);
     if (file.endsWith('.m3u8')) {
       let text = bytes.toString().replace('TARGETDURATION:0','TARGETDURATION:1');
-      if (scenario === 'short' || scenario === 'long')
+      if (scenario === 'short' || scenario === 'long' || scenario === 'signed')
         text = text.replace(/#EXT-X-VERSION:\d+/,'#EXT-X-VERSION:6\n#EXT-X-ALLOW-CACHE:YES');
       if (scenario === 'separate') text = '#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",DEFAULT=YES,NAME="Tone",URI="/audio/list.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,AUDIO="a"\n/video1080/list.m3u8\n';
       bytes = Buffer.from(text);

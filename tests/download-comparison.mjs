@@ -9,11 +9,11 @@ import { generateVod, serveVod } from './browser/vod-fixtures.mjs';
 import { connectTarget, sleep, until, targets } from './browser/popup-cdp.mjs';
 
 const scenarios = process.argv.slice(2);
-const cases = ['short','plain','redirect','range','separate','direct','retry','denied','ts720','unavailable','chunked'];
+const cases = ['short','signed','plain','redirect','range','separate','direct','retry','denied','ts720','unavailable','chunked'];
 if (!scenarios.length) scenarios.push(...cases);
 const mixed = {mixedhls:'long',mixeddirect:'direct'};
 assert.ok(scenarios.every(name=>cases.includes(name) || name==='long' || Object.hasOwn(mixed,name)) && new Set(scenarios).size===scenarios.length);
-generateVod(scenarios.some(name=>name==='long' || mixed[name]));
+generateVod(scenarios.some(name=>name==='long' || mixed[name]),scenarios.includes('signed'));
 const base = await mkdtemp(resolve('.cache/parity-'));
 const executablePath = process.env.CHROMIUM_PATH || chromium.executablePath();
 const results = [];
@@ -139,6 +139,7 @@ for(const reference of results.filter(row=>row.engine==='reference' && row.valid
   assert.deepEqual(ours.validation?.frames,reference.validation.frames,reference.scenario);
   assert.deepEqual(ours.validation?.channels,reference.validation.channels,reference.scenario);
   assert.deepEqual(ours.validation?.hashes,reference.validation.hashes,reference.scenario);
+  if (reference.scenario==='signed') assert.ok(Math.abs(ours.validation.offset-reference.validation.offset)<0.001);
   assert.ok(Math.abs(ours.validation.duration-reference.validation.duration)<0.1,reference.scenario);
 }
 
@@ -153,6 +154,11 @@ function validate(file,scenario) {
   assert.equal(video.height,scenario==='long'?180:scenario==='ts720'?720:1080);
   if(scenario==='long') assert.equal(+video.nb_frames,62343);
   const offset = Number(video.start_time)-Number(audio.start_time);
+  if (scenario==='signed') {
+    // This generated H.264 stream has two frames of decode lead and no source edit list.
+    assert.ok(Math.abs(Number(audio.start_time))<0.001 && Math.abs(offset-2*1001/24000)<0.001,
+      'wrong playlist origin or lost B-frame lead');
+  }
   const drift = Number(video.duration)-Number(audio.duration);
   assert.ok(Math.abs(offset)<0.2 && Math.abs(offset+drift)<0.2,'track timing mismatch');
   execFileSync('ffmpeg',['-v','error','-xerror','-i',file,'-map','0:v:0','-map','0:a:0','-f','null','-']);
