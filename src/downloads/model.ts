@@ -1,4 +1,4 @@
-/** Browser download contracts. Detection sources remain HLS; the saved output is MP4. */
+/** Browser download contracts. Both direct video and HLS produce an MP4. */
 export interface DownloadStartRequest {
   requestId: string; tabId: number; epoch: number; mediaId: string;
   instance: number; variantId?: string; filename?: string;
@@ -7,6 +7,8 @@ export interface DownloadSelection {
   tabId: number; epoch: number; mediaId: string; instance: number;
   pageUrl: string; frameId: number; documentId: string;
   sourceUrl: string; videoUrl: string; audioUrl?: string;
+  /** Present for a single direct MP4. Its observed content length may be unknown. */
+  direct?: { bytes?: number; duration?: number };
   /** Undefined means the fresh master chooses its highest normal video. */
   requestedVariantId?: string;
   width?: number; height?: number; filename: string; output: 'mp4';
@@ -18,7 +20,7 @@ export interface DownloadPlan {
   /** Requested and final URL aliases share text whose resource URIs are absolute. */
   manifests: Array<{ url: string; text: string }>;
   resources: ResourceGrant[]; duration?: number;
-  /** Transient, approximate fresh aggregate BANDWIDTH * duration / 8, or complete range lengths. */
+  /** Approximate source size from bandwidth and duration or declared byte lengths. */
   estimatedMediaBytes?: number;
 }
 export type ResourceFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -29,6 +31,8 @@ export interface SeekableOutput {
 export interface RemuxProgress {
   phase: 'processing' | 'finalizing'; inputBytes: number;
   outputBytes: number; seconds?: number; duration?: number;
+  /** Estimate of input data only. It does not predict MP4 size or cap transfer counts. */
+  estimatedMediaBytes?: number;
 }
 export interface RemuxResult {
   bytes: number; duration: number;
@@ -40,6 +44,15 @@ export type DownloadPhase = 'queued' | 'resolving' | 'processing' | 'ready-to-sa
 export interface DownloadAttachmentIdentity {
   jobId: string; capability: string; tabId: number; frameId: number; documentId: string;
 }
+export const failureStages = [
+  'selection', 'startup', 'playlist', 'storage', 'media', 'remux', 'finalizing', 'saving', 'cleanup',
+] as const;
+export type DownloadFailureStage = typeof failureStages[number];
+export interface DownloadFailure {
+  code: string; message: string;
+  /** Optional for jobs saved by previous builds. */
+  stage?: DownloadFailureStage; httpStatus?: number;
+}
 export interface DownloadJob {
   version: 1; id: string; requestId: string; selection: DownloadSelection;
   phase: DownloadPhase; createdAt: number; updatedAt: number;
@@ -47,6 +60,6 @@ export interface DownloadJob {
   tempFile?: string; browserDownloadId?: number;
   attachment?: DownloadAttachmentIdentity;
   saveIntent?: { objectUrl: string; attemptedAt: number };
-  failure?: { code: string; message: string };
+  failure?: DownloadFailure;
 }
 export interface DownloadState { version: 1; jobs: DownloadJob[]; }

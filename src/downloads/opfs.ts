@@ -11,12 +11,14 @@ export interface OpfsAccessHandle {
 export class OpfsOutput implements SeekableOutput {
   private closed = false;
   private readonly handle: OpfsAccessHandle;
-  constructor(handle: OpfsAccessHandle) { this.handle = handle; }
+  private readonly limit: number;
+  constructor(handle: OpfsAccessHandle, limit = Number.MAX_SAFE_INTEGER) { this.handle = handle; this.limit = limit; }
 
   async write(data: Uint8Array, position: number): Promise<void> {
     if (this.closed) throw new Error('OPFS output is closed');
     if (!Number.isSafeInteger(position) || position < 0 || !Number.isSafeInteger(position + data.length))
       throw new Error('Invalid output position');
+    if (position + data.length > this.limit) throw new Error('download-storage-insufficient');
     let written = 0;
     while (written < data.length) {
       let count: number;
@@ -41,7 +43,7 @@ export class OpfsOutput implements SeekableOutput {
 }
 
 /** Creates a fresh temporary file; callers may getFile only after the engine closes it. */
-export async function createOpfsOutput(directory: FileSystemDirectoryHandle, filename: string): Promise<OpfsOutput> {
+export async function createOpfsOutput(directory: FileSystemDirectoryHandle, filename: string, limit?: number): Promise<OpfsOutput> {
   if (!filename || filename === '.' || filename === '..' || /[\\/\x00]/.test(filename))
     throw new Error('Invalid OPFS filename');
   try {
@@ -50,7 +52,7 @@ export async function createOpfsOutput(directory: FileSystemDirectoryHandle, fil
     const handle = await (file as FileSystemFileHandle & {
       createSyncAccessHandle(): Promise<OpfsAccessHandle & { truncate(size: number): void }>;
     }).createSyncAccessHandle();
-    try { handle.truncate(0); return new OpfsOutput(handle); }
+    try { handle.truncate(0); return new OpfsOutput(handle, limit); }
     catch (error) { handle.close(); throw error; }
   } catch (error) { throw storageIoError(error); }
 }

@@ -164,7 +164,13 @@ export class ManifestProbe {
           const base = normalizeUrl(response.url || job.url);
           if (!base) throw new Error('manifest-response-url-invalid');
           const body = await readManifestBody(response, this.maxBytes, controller.signal);
-          return job.kind === 'hls' ? parseHls(body, base) : parseDash(body, base);
+          // The response body settles disagreements between endpoint hints and server MIME.
+          // A child belongs to an HLS owner and must never change its protocol.
+          const prefix = body.trimStart();
+          const hls = prefix.startsWith('#EXTM3U');
+          const dash = prefix.startsWith('<') && /<(?:[\w.-]+:)?MPD[\s>]/.test(prefix);
+          if (!job.ownerId && (dash || job.kind === 'dash' && !hls)) return parseDash(body, base);
+          return parseHls(body, base);
         };
         try {
           return await parseResponse(await this.fetcher(job.url, { credentials: 'include', signal: controller.signal, redirect: 'follow' }));

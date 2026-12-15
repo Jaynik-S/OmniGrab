@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import type { MediaItem, TabState } from '../src/core/model.ts';
-import type { DownloadJob } from '../src/downloads/model.ts';
+import type { DownloadJob, DownloadStartRequest } from '../src/downloads/model.ts';
 import { renderSnapshot } from '../src/popup/view.ts';
 
 function item(url: string, more: Partial<MediaItem> = {}): MediaItem {
@@ -185,6 +185,7 @@ test('disables protected, unknown-clearance, live and unsupported downloads with
     const tab: TabState = { id: 7, epoch: 1, url: 'https://page.test/', documents: { 0: 'doc-a' }, media: { [source.id]: source }, updatedAt: 1, dropped: 0, errors: [] };
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [], start: async () => { throw Error('must not start'); } });
     assert.ok(target.querySelector('.download-unavailable')?.textContent, JSON.stringify(more));
+    assert.equal(target.querySelector('.output'), null, 'unavailable media should not advertise an output');
     assert.equal(target.querySelector('.download-start'), null);
   }
 });
@@ -271,7 +272,7 @@ test('keeps all jobs separate from a navigated source and renders honest phases 
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [record], start: async () => { throw Error('unused'); } });
     const history = target.querySelector('.download-jobs'); assert.ok(history);
     assert.match(history.textContent!, /Earlier \/ other source/);
-    assert.match(history.textContent!, /512 bytes.*768 bytes.*Total size unknown/);
+    assert.match(history.textContent!, phase === 'complete' ? /512 bytes.*768 bytes.*Saved size: 768 bytes/ : /512 bytes.*768 bytes.*Total size unknown/);
     assert.doesNotMatch(history.textContent!, /216 bytes/);
     assert.equal(history.querySelector('.job-phase')?.textContent, label);
     assert.equal(document.querySelector('script'), null);
@@ -482,4 +483,83 @@ test('persisted acknowledgement cannot infer settlement from missing job metadat
   }
   options.jobs = [older, { ...acknowledged, phase: 'complete' }]; refresh();
   assert.equal(button().disabled, false, 'only the acknowledged safe job releases this intent');
+});
+
+test('a refreshed page starts with no failed rows and a fresh intent after previous failures are cleared',async()=>{
+ const {source,tab,intentStorage,record}=repeatSource();const {target}=render([source]);
+ const requests: DownloadStartRequest[]=[];
+ const options={jobs:[] as DownloadJob[],intentStorage,start:async(request:DownloadStartRequest)=>{
+  requests.push(request);const accepted=record(request.requestId,'queued');options.jobs=[accepted];return {ok:true as const,job:accepted};
+ }};
+ const refresh=()=>renderSnapshot(target,{tab,revision:tab.epoch},()=>{},options);
+ refresh();target.querySelector<HTMLButtonElement>('.download-start')!.click();await new Promise(r=>setImmediate(r));
+ const oldId=requests[0]!.requestId;options.jobs[0]!.phase='failed';refresh();
+ assert.equal(target.querySelectorAll('.download-job').length,1);
+ tab.epoch=2;tab.documents={0:'doc-b'};source.documentIds=['doc-b'];options.jobs=[];refresh();
+ assert.equal(target.querySelectorAll('.download-job').length,0);
+ const button=target.querySelector<HTMLButtonElement>('.download-start')!;assert.equal(button.disabled,false);
+ button.click();await new Promise(r=>setImmediate(r));
+ assert.equal(requests.length,2);assert.notEqual(requests[1]!.requestId,oldId);assert.equal(requests[1]!.epoch,2);
+});
+
+test('Retry follows actual cleanup ownership, preserving the processing cause and recovering a settled legacy diagnostic',()=>{
+ const {source,tab,record}=repeatSource();const {target}=render([source]);
+ const failed=record('failed-request','failed');failed.failure={code:'download-media-read-failed',message:'A media segment could not be read after three attempts.'};
+ failed.tempFile='failed.mp4';
+ const options={jobs:[failed],start:async()=>{throw Error('unused');},retry:async()=>{throw Error('unused');}};
+ const refresh=()=>renderSnapshot(target,{tab,revision:1},()=>{},options);
+ refresh();assert.equal(target.querySelector<HTMLButtonElement>('.download-retry')!.disabled,true);
+ assert.match(target.textContent!,/A media segment could not be read/);
+ delete failed.tempFile;failed.failure={code:'download-cleanup-pending',message:'Old cleanup diagnostic.'};refresh();
+ assert.equal(target.querySelector<HTMLButtonElement>('.download-retry')!.disabled,false,'released resources cannot leave Retry permanently disabled');
+});
+
+test('audio files and audio-only playlists are available without inflating the video count', () => {
+  const { target } = render([
+    item('https://cdn.test/music', { type: 'direct', mime: 'audio/mp4' }),
+    item('https://cdn.test/album.m3u8', { variants: [{ id: 'audio', kind: 'audio' }] }),
+    item('https://cdn.test/film.m3u8', { mime: 'audio/mpegurl', variants: [{ id: '720', kind: 'video' }] }),
+    item('https://cdn.test/download', { type: 'direct', filename: 'Flower Movie.mp4' }),
+  ]);
+  assert.equal(target.querySelectorAll('.audio-media article').length, 2);
+  assert.equal(target.querySelector('.primary-media .source-count')?.textContent, '2');
+  assert.match(target.querySelector('.primary-media')!.textContent!, /Flower Movie.mp4/);
+});
+
+test('download details correlate the stage, HTTP response, estimate and job without masking failures', () => {
+  const { target } = render([]);
+  const record = job('failed');
+  record.failure = {stage:'media',httpStatus:403,code:'download-media-http-403',message:'Refresh the page and retry.'};
+  record.progress.estimatedMediaBytes = 999;
+  renderSnapshot(target,{revision:2},()=>{},{jobs:[record],start:async()=>{throw Error('unused');}});
+  const details = target.querySelector('.job-details')!.textContent!;
+  assert.match(details,/Job job-a/);
+  assert.match(details,/Media retrieval · HTTP 403/);
+  assert.match(details,/Estimated media size: 999 bytes/);
+  assert.doesNotMatch(details,/Total size unknown/);
+  assert.doesNotMatch(target.querySelector('.diagnostics')!.textContent!,/No recorded errors/);
+  assert.match(target.querySelector('.diagnostics')!.textContent!,/1 failed download/);
+});
+
+test('the selected source shows the last failure beside Download until a new attempt supersedes it', () => {
+  const {source,tab,record} = repeatSource();
+  const {target} = render([source]);
+  const failed = record('old','failed');
+  failed.failure={code:'download-media-http-403',stage:'media',httpStatus:403,message:'The media server returned HTTP 403. Refresh the source page and retry.'};
+  const jobs=[failed];
+  const refresh=()=>renderSnapshot(target,{tab,revision:1},()=>{},{jobs,start:async()=>{throw Error('unused');}});
+  const message=()=>target.querySelector('.download-controls .download-unavailable')!.textContent;
+  refresh();
+  assert.match(message()!,/HTTP 403/);
+  const other = record('other','complete');
+  other.selection.tabId++;
+  other.createdAt=failed.createdAt+1;
+  jobs.push(other);
+  refresh();
+  assert.match(message()!,/HTTP 403/);
+  const retry = record('new','processing');
+  retry.createdAt=failed.createdAt+2;
+  jobs.push(retry);
+  refresh();
+  assert.equal(message(),'');
 });

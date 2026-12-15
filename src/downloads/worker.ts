@@ -1,8 +1,10 @@
 import type { DownloadPlan, ResourceFetch } from './model.ts';
 import { remuxToMp4 } from './remux.ts';
+import { copyDirectMp4 } from './direct.ts';
 import { createOpfsOutput } from './opfs.ts';
 import { OPFS_NAMESPACE } from './host-protocol.ts';
-import { safeStorageCode, storageIoError } from './storage.ts';
+import { storageIoError } from './storage.ts';
+import { processingFailureCode, safeFailureCode } from './errors.ts';
 import { createWorkerProgress } from './worker-progress.ts';
 // A dedicated worker owns the exclusive synchronous OPFS writer; the host owns network IO.
 const scope=self as unknown as {onmessage:((event:MessageEvent)=>void)|null;postMessage(message:unknown,transfer?:Transferable[]):void};
@@ -19,7 +21,7 @@ const fetcher:ResourceFetch=(input,init)=>new Promise((resolve,reject)=>{
 });
 function receiveResponse(data: {id:number;error?:string;body?:ReadableStream<Uint8Array>;status:number;headers:[string,string][];url:string}) {
  const p=pending.get(data.id);if(!p){void data.body?.cancel();return;}pending.delete(data.id);
- if(data.error){p.signal.removeEventListener('abort',p.abort);p.reject(Error('download-worker-fetch-failed'));return;}
+ if(data.error){p.signal.removeEventListener('abort',p.abort);p.reject(Error(safeFailureCode(data.error) ?? 'download-worker-fetch-failed'));return;}
  const reader=data.body?.getReader();const end=()=>p.signal.removeEventListener('abort',p.abort);
  const body=reader?new ReadableStream<Uint8Array>({async pull(c){try{const part=await reader.read();if(part.done){end();c.close();}else c.enqueue(part.value);}catch(e){end();c.error(e);}},async cancel(reason){end();p.abort();await reader.cancel(reason);}},{highWaterMark:0}):null;
  const response=new Response(body,{status:data.status,headers:data.headers});Object.defineProperty(response,'url',{value:data.url});p.resolve(response);
@@ -28,17 +30,21 @@ scope.onmessage=({data})=>{
  if(data.type==='response'){receiveResponse(data);return;}
  if(data.type==='cancel'){lifetime.abort(Error('download-canceled'));return;}
  if(data.type!=='run')return;
+ const plan=data.plan as DownloadPlan;
  const progress=createWorkerProgress(progress=>scope.postMessage({type:'progress',progress}));
  void (async()=>{
   let directory: FileSystemDirectoryHandle;
   try { directory=await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_NAMESPACE,{create:true}); }
   catch(error) { throw storageIoError(error); }
-  const output=await createOpfsOutput(directory,data.tempFile);
-  const result=await remuxToMp4(data.plan as DownloadPlan,{fetcher,output,signal:lifetime.signal,onProgress:progress.push});
+  const output=await createOpfsOutput(directory,data.tempFile,data.outputLimit);
+  const options={fetcher,output,signal:lifetime.signal,onProgress:progress.push};
+  const result=plan.selection?.direct ?
+    await copyDirectMp4(plan,options,async()=> (await directory.getFileHandle(data.tempFile)).getFile()) :
+    await remuxToMp4(plan,options);
   progress.flush();progress.dispose();
   scope.postMessage({type:'complete',result});
  })().catch(error=>{
   progress.flush();progress.dispose();
-  scope.postMessage({type:'failed',error:safeStorageCode(error instanceof Error ? error.message : undefined) ?? 'download-remux-failed'});
+  scope.postMessage({type:'failed',error:processingFailureCode(error,plan.selection?.direct?'download-direct-failed':'download-remux-failed')});
  });
 };

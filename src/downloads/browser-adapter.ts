@@ -1,6 +1,7 @@
 import type { DownloadJob, DownloadSelection } from './model.ts';
 import type { Snapshot } from '../core/model.ts';
-import { selectDownload } from './validation.ts';
+import { directMp4 } from '../core/classify.ts';
+import { selectDownload, validSelection } from './validation.ts';
 import type { DownloadHost, HostStatus } from './host-protocol.ts';
 import type { DownloadAttachment } from './transport.ts';
 import type { BrowserTransfer } from './coordinator.ts';
@@ -29,12 +30,22 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
   try {
    const current=captureDocument(selection);if(!current())return false;
    const state=await readDetection(),tab=state.tabs[selection.tabId],item=tab?.media[selection.mediaId];
-   if(!tab||tab.epoch!==selection.epoch||tab.url!==selection.pageUrl||tab.documents[selection.frameId]!==selection.documentId||!item||item.url!==selection.sourceUrl||(item.instance??0)!==selection.instance||item.status!=='confirmed'||item.type!=='hls'||item.protected!==false||item.live===true||!item.documentIds.includes(selection.documentId))return false;
+   if(!validSelection(selection)||!tab||tab.epoch!==selection.epoch||tab.url!==selection.pageUrl||tab.documents[selection.frameId]!==selection.documentId||!item||item.url!==selection.sourceUrl||(item.instance??0)!==selection.instance||!item.documentIds.includes(selection.documentId))return false;
+   if(selection.direct ? !directMp4(item) : item.status!=='confirmed'||item.type!=='hls'||item.protected!==false||item.live===true)return false;
    const frame=await chrome.webNavigation.getFrame({tabId:selection.tabId,frameId:selection.frameId});
    return current() && frame?.documentId===selection.documentId && frame.documentLifecycle==='active';
   }catch{return false;}
  }
- return {host,validate,select:async(request: Parameters<typeof selectDownload>[1])=>selectDownload(await readDetection(),request),
+ return {host,validate,
+  async scheduleRecovery(delayMs: number) {
+   if(!delayMs&&!await exists())return;
+   await manager.ensure();await call('schedule-recovery',{delayMs});
+  },
+  async currentEpoch(tabId: number) {
+   const tab=(await readDetection()).tabs[tabId];
+   return tab?.documentId ? tab.epoch : undefined;
+  },
+  select:async(request: Parameters<typeof selectDownload>[1])=>selectDownload(await readDetection(),request),
   async attach(attachment: DownloadAttachment) {
    const s=attachment.selection;const receipt=await chrome.tabs.sendMessage(s.tabId,attachment,{frameId:s.frameId,documentId:s.documentId});if(!receipt?.ok)throw Error('download-attach-rejected');
   },
@@ -44,8 +55,9 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
     const receipt=await chrome.tabs.sendMessage(a.tabId,{type:'download-detach',jobId:a.jobId,capability:a.capability},{frameId:a.frameId,documentId:a.documentId});
     if(receipt?.ok&&receipt.settled===true&&receipt.jobId===a.jobId&&receipt.capability===a.capability)return true;
    }catch{/* A failed message alone is not proof of document teardown. */}
-   // A missing current frame is not destruction proof (BFCache may retain it).
-   // Only a successful full tab inventory proving the original tab closed can release quarantine.
+   // Look up the exact old document, including BFCache, rather than its now-reused frame.
+   try {if(!await chrome.webNavigation.getFrame({documentId:a.documentId}))return true;}catch{/* Lookup failure is not teardown proof. */}
+   // A retained/cached document still needs a detach receipt or positive closed-tab proof.
    try {return !(await chrome.tabs.query({})).some(tab=>tab.id===a.tabId);}catch{return false;}
   },
   browser:{

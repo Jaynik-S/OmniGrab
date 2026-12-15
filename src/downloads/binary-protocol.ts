@@ -64,7 +64,8 @@ export function validateResponse(response: Response, request: BinaryRequest, res
     const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
     if (!request.range || !match || !match.slice(1).every(n => Number.isSafeInteger(Number(n))) || Number(match[1]) !== request.range.start || Number(match[2]) > request.range.end || Number(match[2]) < request.range.start || Number(match[2]) >= Number(match[3]) || Number(match[2]) !== Math.min(request.range.end, Number(match[3]) - 1) || length !== null && Number(length) !== Number(match[2]) - Number(match[1]) + 1) throw new Error('download-range-mismatch');
   } else if (restricted || request.range && request.range.start !== 0) throw new Error('download-range-mismatch');
-  else if (request.range && length === null) throw new Error('download-whole-length-required');
+  // An unrestricted request starting at zero may receive the entire object
+  // via chunked encoding. Both ends still enforce maxBytes during delivery.
 }
 export interface ProducerControl { ack(sequence: number, offset: number): void; abort(): void; settled: Promise<void>; }
 
@@ -130,7 +131,10 @@ export function produceBinary(request: BinaryRequest, options: { fetcher: typeof
     } catch (error) {
       controller.abort(error);
       try { if (cancellation) await cancellation; else if (reader) await reader.cancel(error); else await response?.body?.cancel(error); } catch { /* Fetch may already have errored. */ }
-      options.send({ type: 'error', ...base, error: String(error instanceof Error ? error.message : error).slice(0, 1000) });
+      // Error subclasses are lost by Chrome messaging; retain network retry identity explicitly.
+      const message = error instanceof TypeError || error instanceof DOMException && error.name === 'NetworkError' ?
+        'download-network-error' : String(error instanceof Error ? error.message : error).slice(0, 1000);
+      options.send({ type: 'error', ...base, error: message });
     } finally { clearTimeout(total); clearTimeout(idle); if (held) queue(-held); reader?.releaseLock(); }
   })();
   return { settled, abort: () => controller.abort(new Error('download-aborted')), ack: (sequence, offset) => { if (!wanted || sequence !== wanted.sequence || offset !== wanted.offset) { controller.abort(new Error('download-ack-invalid')); return; } wanted = undefined; const next = wake; wake = undefined; next?.(); } };

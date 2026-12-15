@@ -167,3 +167,20 @@ test('popup explains absent snapshots and storage errors', () => {
   assert.equal(target.querySelector('.download-start'), null);
   assert.ok(target.textContent!.includes('Session storage unavailable'));
 });
+
+test('structured video declarations are bounded, exact and exclude embeds and executable URLs', () => {
+  const document = fixture('<base href="https://cdn.test/">' +
+    '<meta property="og:video" content="trailer.mp4?quality=high">' +
+    '<meta property="og:video" content="https://player.test/embed/1">' +
+    '<script type="application/ld+json">{bad</script>' +
+    '<script type="application/ld+json">' + JSON.stringify({ '@graph': [
+      { '@type': 'VideoObject', contentUrl: 'movie?x=1%2F2&x=3', name: 'A short film', embedUrl: 'https://player.test/' },
+      { '@type': 'ImageObject', contentUrl: 'cover.png' },
+      { '@type': 'VideoObject', contentUrl: 'javascript:alert(1)' },
+      { '@type': 'VideoObject', contentUrl: 'https://user:pass@example.org/movie' },
+    ] }) + '</script>');
+  const found = collectMedia(document, pageUrl);
+  assert.deepEqual(found.map(item => item.url), ['https://cdn.test/trailer.mp4?quality=high', 'https://cdn.test/movie?x=1%2F2&x=3']);
+  assert.ok(found.every(item => item.method === 'adapter'));
+  assert.equal(found[1].title, 'A short film');
+});
