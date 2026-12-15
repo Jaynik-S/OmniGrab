@@ -605,3 +605,16 @@ for(const route of ['direct','page'] as const)test(`actual ${route} binary trans
   assert.equal(transport.metrics.quarantined,0);assert.ok(transport.metrics.maximumActive<=1);
  }finally{source.dispose();await source.settled();await transport.dispose();}
 });
+
+test('an exhausted server error retains its final safe HTTP status', async () => {
+  const url = base + 'unavailable.bin';
+  let attempts = 0;
+  const source = new RemuxSourceAdapter(plan([{url}]), async () => {
+    attempts++;
+    return new Response(null, {status:attempts === 3 ? 503 : 502});
+  }, new AbortController().signal, () => {}, {prefetch:false});
+  try {
+    await assert.rejects(read(source,url), {message:'download-media-http-503'});
+    assert.equal(attempts,3);
+  } finally { source.dispose(); await source.settled(); }
+});

@@ -1,8 +1,14 @@
 import type { MediaItem, TabState } from '../core/model.ts';
 import { directMp4 } from '../core/classify.ts';
-import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
+import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
 import type { JobOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
+
+const stages: Record<DownloadFailureStage, string> = {
+  selection: 'Source selection', startup: 'Startup', playlist: 'Playlist resolution',
+  media: 'Media retrieval', storage: 'Temporary storage', remux: 'Media processing',
+  finalizing: 'MP4 finalization', saving: 'Browser save', cleanup: 'Cleanup',
+};
 
 export interface DownloadViewOptions {
   jobs: DownloadJob[];
@@ -182,14 +188,16 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         article.append(element(document, 'p', `${sameSource ? 'Current source' : 'Earlier / other source'} · MP4${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const technical = element(document, 'details', undefined, 'job-details');
         technical.append(element(document, 'summary', 'Download details'),
-          element(document, 'p', `Tab ${job.selection.tabId} · ${job.selection.direct ? 'Direct MP4' : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
+          element(document, 'p', `Job ${job.id} · Tab ${job.selection.tabId} · ${job.selection.direct ? 'Direct MP4' : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const phase = job.phase === 'processing' && job.progress.phase === 'finalizing' ? 'Finalizing MP4' : {
           queued: 'Queued', resolving: job.selection.direct ? 'Preparing file' : 'Resolving HLS', processing: job.selection.direct ? 'Copying media' : 'Processing media', 'ready-to-save': 'Preparing browser save',
           saving: 'Saving in Chrome', complete: 'Saved by Chrome', canceled: 'Canceled', interrupted: 'Interrupted', failed: 'Failed',
         }[job.phase];
         article.append(element(document, 'p', phase, 'job-phase'));
         const p = job.progress;
-        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · Total size unknown`, 'muted'));
+        const size = p.estimatedMediaBytes ? `Estimated media size: ${p.estimatedMediaBytes.toLocaleString()} bytes` :
+          job.phase === 'complete' ? `Saved size: ${p.outputBytes.toLocaleString()} bytes` : 'Total size unknown';
+        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · ${size}`, 'muted'));
         if (p.seconds !== undefined && p.duration !== undefined && p.duration > 0) {
           const progress = element(document, 'progress') as HTMLProgressElement;
           progress.max = p.duration; progress.value = Math.min(p.seconds, p.duration); progress.setAttribute('aria-label', 'Media time processed');
@@ -197,7 +205,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         }
         if (job.failure) {
           article.append(element(document, 'p', job.failure.message, 'error'));
-          technical.append(element(document, 'p', job.failure.code, 'muted'));
+          const {stage, httpStatus, code} = job.failure;
+          technical.append(element(document, 'p', [stage && stages[stage], httpStatus && `HTTP ${httpStatus}`, code]
+            .filter(Boolean).join(' · '), 'muted'));
         }
         if (job.phase === 'complete') article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
         const cleanupPending = !active.has(job.phase) && !!(job.attachment || job.tempFile);

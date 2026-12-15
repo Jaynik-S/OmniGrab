@@ -142,7 +142,10 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
   if (tab?.url) diagnostics.append(node(document, 'p', tab.url, 'url'));
   diagnostics.append(node(document, 'p', `${items.length} sources · ${tab?.dropped ?? 0} observations/items dropped by retention limits`));
   for (const error of tab?.errors ?? []) diagnostics.append(node(document, 'p', error, 'error'));
-  if (!tab?.errors.length) diagnostics.append(node(document, 'p', 'No recorded errors. Browser permissions, closed shadow roots and unexposed media buffers may limit discovery.', 'muted'));
+  if (!tab?.errors.length) diagnostics.append(node(document, 'p', 'No discovery errors recorded. Browser permissions, closed shadow roots and unexposed media buffers may limit discovery.', 'muted'));
+  const failed = downloads?.jobs.filter(job => job.phase === 'failed').length;
+  if (failed) diagnostics.append(node(document, 'p',
+    `${failed} failed download${failed === 1 ? '' : 's'} in history. See Download details for the cause.`, 'error'));
   target.append(diagnostics);
   for (const [index, detail] of [...target.querySelectorAll('details')].entries()) {
     const owner = detail.closest<HTMLElement>('.media')?.dataset.sourceKey ?? detail.closest<HTMLElement>('.download-job')?.dataset.jobId ?? '';

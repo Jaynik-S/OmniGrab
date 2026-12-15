@@ -240,7 +240,7 @@ export class RemuxReadCache {
           const failure = status ? new Error(`download-media-http-${status[1]}`) : error;
           if (!transientReadFailure(failure)) throw failure;
           const delay = RETRY_DELAYS[attempt];
-          if (delay === undefined) throw new Error('download-media-read-failed');
+          if (delay === undefined) throw status ? failure : new Error('download-media-read-failed');
           // The attempt has settled its body and staging; keep its owned slot during backoff.
           let timer: ReturnType<typeof setTimeout> | undefined;
           try { await this.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, delay); }), signal); }

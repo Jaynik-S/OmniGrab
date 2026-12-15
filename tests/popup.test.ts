@@ -272,7 +272,7 @@ test('keeps all jobs separate from a navigated source and renders honest phases 
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [record], start: async () => { throw Error('unused'); } });
     const history = target.querySelector('.download-jobs'); assert.ok(history);
     assert.match(history.textContent!, /Earlier \/ other source/);
-    assert.match(history.textContent!, /512 bytes.*768 bytes.*Total size unknown/);
+    assert.match(history.textContent!, phase === 'complete' ? /512 bytes.*768 bytes.*Saved size: 768 bytes/ : /512 bytes.*768 bytes.*Total size unknown/);
     assert.doesNotMatch(history.textContent!, /216 bytes/);
     assert.equal(history.querySelector('.job-phase')?.textContent, label);
     assert.equal(document.querySelector('script'), null);
@@ -524,4 +524,19 @@ test('audio files and audio-only playlists are available without inflating the v
   assert.equal(target.querySelectorAll('.audio-media article').length, 2);
   assert.equal(target.querySelector('.primary-media .source-count')?.textContent, '2');
   assert.match(target.querySelector('.primary-media')!.textContent!, /Flower Movie.mp4/);
+});
+
+test('download details correlate the stage, HTTP response, estimate and job without masking failures', () => {
+  const { target } = render([]);
+  const record = job('failed');
+  record.failure = {stage:'media',httpStatus:403,code:'download-media-http-403',message:'Refresh the page and retry.'};
+  record.progress.estimatedMediaBytes = 999;
+  renderSnapshot(target,{revision:2},()=>{},{jobs:[record],start:async()=>{throw Error('unused');}});
+  const details = target.querySelector('.job-details')!.textContent!;
+  assert.match(details,/Job job-a/);
+  assert.match(details,/Media retrieval · HTTP 403/);
+  assert.match(details,/Estimated media size: 999 bytes/);
+  assert.doesNotMatch(details,/Total size unknown/);
+  assert.doesNotMatch(target.querySelector('.diagnostics')!.textContent!,/No recorded errors/);
+  assert.match(target.querySelector('.diagnostics')!.textContent!,/1 failed download/);
 });
