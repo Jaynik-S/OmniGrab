@@ -128,7 +128,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       if (selectedUnavailable()) {
         const unavailable = element(document, 'option', 'Selected quality (unavailable)') as HTMLOptionElement;
         unavailable.value = form.variantId!; unavailable.selected = true; quality.append(unavailable);
-      } else if (!variants.length) quality.append(element(document, 'option', 'Source quality'));
+      } else if (!variants.length) quality.append(element(document, 'option', 'Source'));
       for (const variant of variants) {
         const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : 'Source quality') as HTMLOptionElement;
         option.value = variant.id; option.selected = variant.id === form.variantId; quality.append(option);
@@ -138,6 +138,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       if (direct) filenameLabel.className = 'direct-filename';
       else { qualityLabel.append(quality); section.append(qualityLabel); }
       const selectionMessage = element(document, 'p', undefined, 'download-unavailable muted');
+      selectionMessage.setAttribute('role', 'status');
       section.append(selectionMessage);
       const button = element(document, 'button', 'Download MP4', 'download-start') as HTMLButtonElement;
       button.type = 'button'; button.dataset.control = key + ':download';
@@ -155,7 +156,19 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         const current = intent();
         const { accepted, renewable, unsettled } = intentStatus();
         button.disabled = state.pending.has(current) || unsettled || accepted && !renewable || !form.filename.trim() || selectedUnavailable();
-        selectionMessage.textContent = selectedUnavailable() ? 'Selected quality is no longer confirmed. Choose an available rendition.' : '';
+        // History may be below the popup viewport. Show the relevant error in
+        // place, including after a popup reopen or a retry started in history.
+        let latest: DownloadJob | undefined;
+        for (const job of options.jobs) {
+          const s = job.selection;
+          if (s.tabId === tab.id && s.epoch === tab.epoch && s.mediaId === item.id &&
+              s.instance === (item.instance ?? 0) && s.requestedVariantId === form.variantId &&
+              (!latest || job.createdAt >= latest.createdAt)) latest = job;
+        }
+        const failure = latest?.phase === 'failed' || latest?.phase === 'interrupted' ? latest.failure : undefined;
+        selectionMessage.className = failure ? 'download-unavailable error' : 'download-unavailable muted';
+        selectionMessage.textContent = selectedUnavailable() ? 'Selected quality is no longer confirmed. Choose an available rendition.' :
+          failure?.message ?? '';
         button.textContent = state.pending.has(current) ? 'Starting…' : renewable ? 'Download again' : accepted ? 'Download started' : 'Download MP4';
       }
       updateButton();

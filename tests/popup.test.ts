@@ -540,3 +540,26 @@ test('download details correlate the stage, HTTP response, estimate and job with
   assert.doesNotMatch(target.querySelector('.diagnostics')!.textContent!,/No recorded errors/);
   assert.match(target.querySelector('.diagnostics')!.textContent!,/1 failed download/);
 });
+
+test('the selected source shows the last failure beside Download until a new attempt supersedes it', () => {
+  const {source,tab,record} = repeatSource();
+  const {target} = render([source]);
+  const failed = record('old','failed');
+  failed.failure={code:'download-media-http-403',stage:'media',httpStatus:403,message:'The media server returned HTTP 403. Refresh the source page and retry.'};
+  const jobs=[failed];
+  const refresh=()=>renderSnapshot(target,{tab,revision:1},()=>{},{jobs,start:async()=>{throw Error('unused');}});
+  const message=()=>target.querySelector('.download-controls .download-unavailable')!.textContent;
+  refresh();
+  assert.match(message()!,/HTTP 403/);
+  const other = record('other','complete');
+  other.selection.tabId++;
+  other.createdAt=failed.createdAt+1;
+  jobs.push(other);
+  refresh();
+  assert.match(message()!,/HTTP 403/);
+  const retry = record('new','processing');
+  retry.createdAt=failed.createdAt+2;
+  jobs.push(retry);
+  refresh();
+  assert.equal(message(),'');
+});
