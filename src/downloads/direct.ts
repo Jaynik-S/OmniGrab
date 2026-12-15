@@ -5,21 +5,24 @@ import type { RemuxOptions } from './remux.ts';
 const WINDOW = 8 * 1024 * 1024;
 
 /** Validate using the staged file, never a second request to a possibly changing URL. */
-async function inspectMp4(file: Blob): Promise<number> {
+async function inspectMp4(file: Blob) {
   const input = new Input({ formats: [MP4], source: new BlobSource(file, { useStreamReader: false }) });
   try {
     const video = await input.getPrimaryVideoTrack();
     if (!video || !await video.getCodec() || !await video.getCodedWidth() || !await video.getCodedHeight())
       throw Error('Missing video');
     const audio = await input.getPrimaryAudioTrack();
+    let frameDuration = 0;
     for (const track of audio ? [video, audio] : [video]) {
       const sink = new EncodedPacketSink(track);
-      if (!(await sink.getFirstPacket())?.data.length || !(await sink.getPacket(Infinity))?.data.length)
+      const last = await sink.getPacket(Infinity);
+      if (!(await sink.getFirstPacket())?.data.length || !last?.data.length)
         throw Error('Missing packet');
+      if (track === video && Number.isFinite(last.duration)) frameDuration = last.duration;
     }
     const duration = await video.computeDuration();
     if (!Number.isFinite(duration) || duration <= 0) throw Error('Missing video duration');
-    return duration;
+    return {duration, frameDuration};
   } catch {
     throw Error('download-direct-invalid');
   } finally { input.dispose(); }
@@ -85,7 +88,12 @@ export async function copyDirectMp4(plan: DownloadPlan, options: RemuxOptions, g
   signal.throwIfAborted(); progress('finalizing');
   const file = await getFile();
   if (file.size !== outputBytes) throw Error('download-body-truncated');
-  const duration = await inspectMp4(file);
+  const { duration, frameDuration } = await inspectMp4(file);
+  // A prefix ending on a fragment boundary can parse as a standalone movie.
+  // Allow one video frame, plus a small margin for edit lists and audio priming.
+  const observed = plan.selection.direct?.duration;
+  if (observed !== undefined && duration + Math.max(0.05, frameDuration) + 0.001 < observed)
+    throw Error('download-truncated-media');
   signal.throwIfAborted();
   return { bytes: outputBytes, duration };
 }

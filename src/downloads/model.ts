@@ -8,7 +8,7 @@ export interface DownloadSelection {
   pageUrl: string; frameId: number; documentId: string;
   sourceUrl: string; videoUrl: string; audioUrl?: string;
   /** Present for a single direct MP4. Its observed content length may be unknown. */
-  direct?: { bytes?: number };
+  direct?: { bytes?: number; duration?: number };
   /** Undefined means the fresh master chooses its highest normal video. */
   requestedVariantId?: string;
   width?: number; height?: number; filename: string; output: 'mp4';

@@ -664,3 +664,23 @@ test('a complete chunked 200 response can supply an unrestricted segment through
     assert.equal(source.metrics.cachedBytes,5);
   } finally { source.dispose(); await source.settled(); await transport.dispose(); }
 });
+
+test('reads of the same object cannot combine different lengths, ETags or modification times', async () => {
+  const url = base + 'versioned.m4s';
+  for (const change of ['size','etag','modified','dropped']) {
+    const { RemuxReadCache } = await import('../src/downloads/remux-read-cache.ts');
+    const cache = new RemuxReadCache(plan([{url}]), async (_url, init) => {
+      const second = new Headers(init?.headers).get('Range') === 'bytes=8-15';
+      const total = second && change === 'size' ? 24 : 16;
+      const headers = new Headers({'Content-Range': `bytes ${second ? '8-15' : '0-7'}/${total}`});
+      if (change==='modified') headers.set('Last-Modified',second?'Tue, 15 Dec 2026 00:00:00 GMT':'Mon, 14 Dec 2026 00:00:00 GMT');
+      else if (!second || change!=='dropped') headers.set('ETag',second && change==='etag'?'"v2"':'"v1"');
+      return new Response(new Uint8Array(8), {status:206,headers});
+    },new AbortController().signal,()=>{},{prefetch:false,readWindowBytes:8});
+    try {
+      const source=cache.reader(url);
+      assert.equal(await source.getSize(),16);
+      await assert.rejects(source.read(0,16), {message:'download-media-changed'},change);
+    } finally {cache.dispose();await cache.settled();}
+  }
+});

@@ -122,3 +122,22 @@ test('a large direct source cannot splice together ranges from different version
   assert.equal(output.bytes.length, window);
   assert.ok(output.closed);
 });
+
+test('a playable prefix of fragmented MP4 cannot satisfy a longer observed duration', async () => {
+  const dir = join(scratch,'direct-fragments');
+  mkdirSync(dir, { recursive:true });
+  execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','testsrc2=size=320x180:rate=10:duration=2',
+    '-c:v','libx264','-g','5','-threads','1','-f','hls','-hls_segment_type','fmp4','-hls_time','0.5',
+    '-hls_playlist_type','vod','clip.m3u8'], {cwd:dir});
+  const bytes = (parts: number) => Buffer.concat(['init.mp4',...Array.from({length:parts},(_,n)=>'clip'+n+'.m4s')]
+    .map(file=>readFileSync(join(dir,file))));
+  const selection = selectDownload(detected({bytes:undefined,duration:2}),request);
+  const copy = (count:number) => {
+    const output = new MemoryOutput();
+    return copyDirectMp4({selection,resources:[{url}],manifests:[]}, {
+      output, signal: new AbortController().signal, fetcher:async()=>new Response(bytes(count))
+    }, async()=>new Blob([output.bytes]));
+  };
+  await assert.rejects(copy(1), {message:'download-truncated-media'});
+  assert.equal((await copy(4)).bytes,bytes(4).length);
+});

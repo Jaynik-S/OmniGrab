@@ -26,6 +26,7 @@ const messages: Record<string,string> = {
  'download-bootstrap-interrupted':'Download startup was interrupted. Retry the download.',
  'download-browser-interrupted':'Chrome interrupted the save. Check the Downloads folder and retry.',
  'download-media-read-failed':'A media segment could not be read after three attempts. Retry the download.',
+ 'download-media-changed':'The media changed between requests. Refresh the source page and retry.',
  'download-fetch-failed':'The media request failed. Refresh the source page or choose another source.',
  'download-network-error':'A network request was interrupted. Retry when the connection is stable.',
  'download-timeout':'A request timed out. Retry the download.',

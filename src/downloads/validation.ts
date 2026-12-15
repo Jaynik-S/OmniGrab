@@ -28,7 +28,8 @@ export function safeFilename(value: string): string {
 export function validSelection(value: unknown): value is DownloadSelection {
   return record(value) && onlyKeys(value, ['tabId', 'epoch', 'mediaId', 'instance', 'pageUrl', 'frameId', 'documentId',
     'sourceUrl', 'videoUrl', 'audioUrl', 'requestedVariantId', 'width', 'height', 'filename', 'output', 'direct']) &&
-    optional(value.direct, direct => record(direct) && onlyKeys(direct, ['bytes']) &&
+    optional(value.direct, direct => record(direct) && onlyKeys(direct, ['bytes', 'duration']) &&
+      optional(direct.duration, duration => typeof duration === 'number' && Number.isFinite(duration) && duration > 0) &&
       optional(direct.bytes, size => natural(size) && size > 0) && value.sourceUrl === value.videoUrl &&
       value.audioUrl === undefined && value.requestedVariantId === undefined) &&
     natural(value.tabId) && natural(value.epoch) && text(value.mediaId, 16_384) && natural(value.instance) &&
@@ -68,7 +69,8 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
     tabId: tab.id, epoch: tab.epoch, mediaId: item.id, instance: request.instance,
     pageUrl: tab.url, frameId, documentId: tab.documents[frameId], sourceUrl: item.url,
     videoUrl: variant?.url ?? item.url, filename: safeFilename(request.filename ?? item.title?.slice(0, 255) ?? 'video.mp4'), output: 'mp4',
-    ...(direct ? { direct: { bytes: item.bytes } } : {}),
+    ...(direct ? { direct: { bytes: item.bytes,
+      ...(item.duration && item.duration > 0 && Number.isFinite(item.duration) ? { duration: item.duration } : {}) } } : {}),
     ...(request.variantId !== undefined ? { requestedVariantId: request.variantId } : {}),
     ...(audio?.url ? { audioUrl: audio.url } : {}),
     ...(variant?.width !== undefined ? { width: variant.width } : {}),

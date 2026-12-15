@@ -38,7 +38,7 @@ export class RemuxReadCache {
   private readonly pending = new Map<string, Read>();
   private readonly operations = new Set<Promise<Block>>();
   private readonly queue: Read[] = [];
-  private readonly totals = new Map<string, number>();
+  private readonly objects = new Map<string, { total: number; validator: string | null }>();
   private readonly completeObjects = new Set<string>();
   private readonly ignoredOrigins = new Set<string>();
   private readonly lanes: ResourceGrant[][] = [];
@@ -104,7 +104,7 @@ export class RemuxReadCache {
   }
   private bounds(grant: ResourceGrant, start: number) {
     const first = Math.max(grant.range?.start ?? 0, Math.floor(start / this.window) * this.window);
-    return { start: first, end: Math.min(first + this.window - 1, grant.range?.end ?? Infinity, (this.totals.get(grant.url) ?? Infinity) - 1) };
+    return { start: first, end: Math.min(first + this.window - 1, grant.range?.end ?? Infinity, (this.objects.get(grant.url)?.total ?? Infinity) - 1) };
   }
   private key(grant: ResourceGrant, start: number) { return JSON.stringify([grant.url, grant.range?.start, grant.range?.end, start]); }
 
@@ -146,7 +146,7 @@ export class RemuxReadCache {
       read: async (start: number, end: number) => {
         this.check();
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
-            end - start > MAX_READ || end > (this.totals.get(url) ?? Infinity)) throw new Error('Invalid media request range');
+            end - start > MAX_READ || end > (this.objects.get(url)?.total ?? Infinity)) throw new Error('Invalid media request range');
         // Consecutive packets usually share one validated block. A block is
         // always contained in a single grant, including sparse byte ranges.
         const hit = this.current;
@@ -237,7 +237,7 @@ export class RemuxReadCache {
     let speculative = [...this.pending.values()].filter(read => read.speculative).length, candidates = 0;
     for (let n = index; n < lane.length && speculative < 3 && candidates < 3; n++) {
       const next = lane[n]; if (this.ignoredOrigins.has(new URL(next.url).origin)) continue;
-      const end = Math.min(next.range?.end ?? Infinity, (this.totals.get(next.url) ?? Infinity) - 1);
+      const end = Math.min(next.range?.end ?? Infinity, (this.objects.get(next.url)?.total ?? Infinity) - 1);
       // An unknown object's first window is useful; never guess a window beyond unknown EOF.
       let cursor = n === index ? this.bounds(next, start).end + 1 : next.range?.start ?? 0;
       if (n === index && !Number.isFinite(end)) continue;
@@ -306,6 +306,15 @@ export class RemuxReadCache {
       this.pending.delete(read.key); this.pump();
     }
   }
+  /** A new physical request can observe a different revision of the same URL. */
+  private pinObject(url: string, headers: Headers, total: number): void {
+    const validator = headers.get('etag') ?? headers.get('last-modified');
+    const previous = this.objects.get(url);
+    if (previous && (previous.total !== total || previous.validator !== validator))
+      throw new Error('download-media-changed');
+    if (!previous) this.objects.set(url, {total, validator});
+  }
+
   private async loadAttempt(read: Read, signal: AbortSignal, requestStart: number, requestEnd: number): Promise<Block> {
     let response: Response | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let cancellation: Promise<void> | undefined;
@@ -338,7 +347,7 @@ export class RemuxReadCache {
       }
       let expected = last - first + 1;
       if (length !== null && (!/^\d+$/.test(length) || Number(length) !== expected)) throw new Error('Invalid media response length');
-      if (!chunked) this.totals.set(read.grant.url, total);
+      if (!chunked) this.pinObject(read.grant.url, response.headers, total);
       if (!read.speculative) this.lookAhead(read.grant, read.start);
       // Headers may arrive concurrently for unknown origins. Hold their physical leases,
       // but pull no body and allocate nothing until this separate complete-body gate opens.
@@ -369,7 +378,7 @@ export class RemuxReadCache {
       if (chunked) {
         if (received <= read.start) throw new Error('Truncated media response');
         total = expected = received;
-        this.totals.set(read.grant.url, total);
+        this.pinObject(read.grant.url, response.headers, total);
       }
       if (received !== expected) throw new Error('Truncated media response');
       this.check(); signal.throwIfAborted(); reader.releaseLock(); reader = undefined;
@@ -408,7 +417,7 @@ export class RemuxReadCache {
   readonly dispose = () => {
     if (this.disposed) return;
     this.disposed = true; this.lifetime.abort(); this.signal.removeEventListener('abort', this.dispose);
-    this.stopQueued(this.lifetime.signal.reason); this.cache.clear(); this.totals.clear(); this.completeObjects.clear(); this.ignoredOrigins.clear(); this.lanes.length = 0; this.lanePositions.clear();
+    this.stopQueued(this.lifetime.signal.reason); this.cache.clear(); this.objects.clear(); this.completeObjects.clear(); this.ignoredOrigins.clear(); this.lanes.length = 0; this.lanePositions.clear();
     this.current = undefined;
     this.metrics.cachedBytes = 0;
   };

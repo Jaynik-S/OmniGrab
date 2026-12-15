@@ -12,6 +12,7 @@ export async function resolveDownloadPlan(selection: DownloadSelection, fetcher:
   if (selection.direct) {
     plan.resources.push({ url: selection.sourceUrl });
     plan.estimatedMediaBytes = selection.direct.bytes;
+    plan.duration = selection.direct.duration;
     return plan;
   }
   const loaded = new Map<string, { playlist: ReturnType<typeof parseDownloadHls>; finalUrl: string }>();
