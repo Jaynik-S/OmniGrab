@@ -255,8 +255,13 @@ test('keeps technical failure details open only for their own download after a r
   const options = { jobs: [first, second], start: async () => { throw Error('unused'); } };
   const refresh = () => renderSnapshot(target, { revision: 1 }, () => {}, options);
   refresh();
+  const history = target.querySelector('details.download-jobs')!;
+  assert.equal(history.hasAttribute('open'), false);
+  assert.match(history.querySelector('summary')!.textContent!, /2 failed/);
+  history.setAttribute('open', '');
   target.querySelector('[data-job-id="job-a"] .job-details')!.setAttribute('open', '');
   refresh();
+  assert.equal(target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, true);
   assert.equal(!!target.querySelector<HTMLDetailsElement>('[data-job-id="job-a"] .job-details')!.open, true);
   assert.equal(!!target.querySelector<HTMLDetailsElement>('[data-job-id="job-b"] .job-details')!.open, false);
   assert.equal(target.querySelector('.download-job .error')?.textContent, 'Free some storage, then retry.');

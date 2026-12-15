@@ -68,7 +68,7 @@ button:hover:enabled, select:hover { background: #425c4e; }
     linear-gradient(25deg, #425950 30%, transparent 31%),
     linear-gradient(#49536b, #d79472 75%);
 }
-.download-controls { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 10px 14px; margin-top: 18px; }
+.download-controls { display: grid; grid-template-columns: 108px minmax(0, 1fr); gap: 5px 14px; margin-top: 16px; }
 .download-controls > * { min-width: 0; grid-column: 1 / -1; }
 .download-controls .quality { grid-column: 1; }
 select { width: 100%; height: 44px; padding-inline: 10px; }
@@ -108,13 +108,19 @@ details button { margin: 10px 0 4px; color: var(--ink); }
 ul { padding-left: 18px; }
 li { margin-bottom: 8px; }
 .error { padding: 9px 10px; border-radius: 8px; background: #4c3835; color: #ffd4bf; font-size: 13px; }
-.diagnostics { border-top: 1px solid var(--line); padding-top: 4px; }
+.source-details > summary, .rename > summary { padding: 4px 0; min-height: 28px; font-size: 12px; gap: 4px; }
+.source-details > summary::before, .rename > summary::before { width: 14px; height: 14px; }
+.primary-media .media { padding-bottom: 6px; }
+main > details { border-top: 1px solid var(--line); }
+main > details > summary { width: 100%; padding: 7px 0; }
+.download-jobs > summary span { margin-left: auto; font-size: 12px; color: var(--accent); }
+.download-controls .error:not(:empty) { margin-top: 5px; }
 .context h2 { margin-top: 3px; }
 .empty { padding: 18px 6px 24px; text-align: center; }
 .empty img { width: 96px; height: 96px; margin-bottom: 8px; }
 .empty h2 { font-size: 20px; }
 .empty p { max-width: 290px; margin: 8px auto 0; color: var(--muted); }
-.audio-media, .download-jobs { padding-top: 14px; border-top: 1px solid var(--line); }
+.audio-media { padding-top: 14px; border-top: 1px solid var(--line); }
 .download-job h3 { font-size: 15px; }
 .job-phase { font-weight: 800; }
 .download-job[data-phase="complete"] .job-phase { color: var(--accent); }

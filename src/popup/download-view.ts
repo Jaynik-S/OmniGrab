@@ -129,12 +129,11 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       if (selectedUnavailable()) {
         const unavailable = element(document, 'option', 'Selected quality (unavailable)') as HTMLOptionElement;
         unavailable.value = form.variantId!; unavailable.selected = true; quality.append(unavailable);
-      } else if (!variants.length) quality.append(element(document, 'option', 'Source'));
+      }
       for (const variant of variants) {
         const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : 'Source quality') as HTMLOptionElement;
         option.value = variant.id; option.selected = variant.id === form.variantId; quality.append(option);
       }
-      quality.disabled = !variants.length && !selectedUnavailable();
       quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
       if (!direct && (variants.length || selectedUnavailable())) { qualityLabel.append(quality); section.append(qualityLabel); }
       const selectionMessage = element(document, 'p', undefined, 'download-unavailable muted');
@@ -186,8 +185,13 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       return section;
     },
     jobs(tab?: TabState): HTMLElement {
-      const section = element(document, 'section', undefined, 'download-jobs');
-      section.setAttribute('aria-label', 'Downloads'); section.append(element(document, 'h2', 'Downloads'));
+      const section = element(document, 'details', undefined, 'download-jobs');
+      const summary = element(document, 'summary', 'Downloads');
+      const running = options.jobs.filter(job => active.has(job.phase)).length;
+      const failed = options.jobs.filter(job => job.phase === 'failed' || job.phase === 'interrupted').length;
+      const counts = [running && `${running} active`, failed && `${failed} failed`].filter(Boolean);
+      summary.append(element(document, 'span', counts.join(' · ') || String(options.jobs.length)));
+      section.append(summary);
       // A history record always owns its immutable selection, including after navigation or tab changes.
       const jobs = [...options.jobs].sort((a, b) => b.createdAt - a.createdAt);
       if (!jobs.length) section.append(element(document, 'p', 'No downloads yet.', 'muted'));
