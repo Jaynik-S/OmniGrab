@@ -79,6 +79,7 @@ try {
   const chosen = await popup.evaluate(() => {
     const article = [...document.querySelectorAll('.primary-media article')].find(article => article.querySelectorAll('select option').length === 2);
     const quality = article.querySelector('select'); quality.value = [...quality.options].find(option => option.textContent === '720p').value; quality.dispatchEvent(new Event('change', { bubbles: true }));
+    article.querySelector('.rename summary').click();
     const filename = article.querySelector('input'); const defaultFilename = filename.value; filename.value = 'Popup 720 fixture.mp4'; filename.dispatchEvent(new Event('input', { bubbles: true }));
     filename.focus(); filename.setSelectionRange(3, 8, 'backward');
     article.querySelector('.download-start').click(); article.querySelector('.download-start')?.click();

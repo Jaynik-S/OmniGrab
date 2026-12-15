@@ -75,11 +75,11 @@ async function refresh() {
 rescan.addEventListener('click', async () => {
   if (tabId === undefined) return;
   rescan.disabled = true;
-  status.textContent = 'Requesting DOM and resource rescan…';
+  status.textContent = 'Scanning this page…';
   try {
     const response = await chrome.runtime.sendMessage({ type: 'rescan', tabId }) as { error?: string } | undefined;
     if (response?.error) throw new Error(response.error);
-    status.textContent = 'Rescan requested. New observations appear as they arrive.';
+    status.textContent = '';
     await refresh();
   } catch (error) { status.textContent = `Rescan unavailable: ${explain(error)}`; }
   finally { rescan.disabled = false; }

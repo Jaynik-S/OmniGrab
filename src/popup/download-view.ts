@@ -109,7 +109,6 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       const reason = unavailable(item, tab);
       if (reason) { section.append(element(document, 'p', reason, 'download-unavailable muted')); return section; }
       const direct = item.type === 'direct';
-      section.append(element(document, 'p', direct ? 'Output: MP4 · Original file' : 'Output: MP4 · Original video and audio', 'output'));
       const key = sourceKey(tab, item);
       const variants = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
@@ -121,8 +120,10 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       filename.type = 'text'; filename.maxLength = 255; filename.value = form.filename;
       filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', 'MP4 filename');
       filename.addEventListener('input', () => { form.filename = filename.value; updateButton(); });
-      filenameLabel.append(filename); section.append(filenameLabel);
-      const qualityLabel = element(document, 'label', 'Quality');
+      filenameLabel.append(filename);
+      const rename = element(document, 'details', undefined, 'rename');
+      rename.append(element(document, 'summary', 'Rename'), filenameLabel);
+      const qualityLabel = element(document, 'label', undefined, 'quality');
       const quality = element(document, 'select') as HTMLSelectElement;
       quality.dataset.control = key + ':quality'; quality.setAttribute('aria-label', 'Video quality');
       if (selectedUnavailable()) {
@@ -135,12 +136,10 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       }
       quality.disabled = !variants.length && !selectedUnavailable();
       quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
-      if (direct) filenameLabel.className = 'direct-filename';
-      else { qualityLabel.append(quality); section.append(qualityLabel); }
+      if (!direct && (variants.length || selectedUnavailable())) { qualityLabel.append(quality); section.append(qualityLabel); }
       const selectionMessage = element(document, 'p', undefined, 'download-unavailable muted');
       selectionMessage.setAttribute('role', 'status');
-      section.append(selectionMessage);
-      const button = element(document, 'button', 'Download MP4', 'download-start') as HTMLButtonElement;
+      const button = element(document, 'button', 'Download', 'download-start') as HTMLButtonElement;
       button.type = 'button'; button.dataset.control = key + ':download';
       const intent = () => JSON.stringify(['start', key, form.variantId, form.filename]);
       function intentStatus() {
@@ -169,7 +168,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         selectionMessage.className = failure ? 'download-unavailable error' : 'download-unavailable muted';
         selectionMessage.textContent = selectedUnavailable() ? 'Selected quality is no longer confirmed. Choose an available rendition.' :
           failure?.message ?? '';
-        button.textContent = state.pending.has(current) ? 'Starting…' : renewable ? 'Download again' : accepted ? 'Download started' : 'Download MP4';
+        button.textContent = state.pending.has(current) ? 'Starting…' : renewable ? 'Download again' : accepted ? 'Download started' : 'Download';
       }
       updateButton();
       button.addEventListener('click', () => {
@@ -183,7 +182,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
           if (accepted) { accepted.jobId = job.id; persistIntents(state, options); }
         });
       });
-      section.append(button, feedback(document, state, intent()));
+      section.append(button, selectionMessage, feedback(document, state, intent()), rename);
       return section;
     },
     jobs(tab?: TabState): HTMLElement {
