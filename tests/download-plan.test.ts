@@ -110,7 +110,7 @@ test('media-only sources are supported and require a complete clear bounded play
   assert.deepEqual(plan.resources, [{ url: 'https://media.test/segment.ts?sig=a%2Fb&x=2' }]);
   for (const text of [media.replace('#EXT-X-ENDLIST', ''), media.replace('#EXTINF', '#EXT-X-KEY:METHOD=AES-128,URI="key"\n#EXTINF'),
     media.replace('#EXTINF', '#EXT-X-PART:DURATION=1,URI="partial"\n#EXTINF'), media.replace('#EXTINF', '#EXT-X-GAP\n#EXTINF'),
-    media.replace('#EXTINF', '#EXT-X-BYTERANGE:10\n#EXTINF'), media.replace('#EXTINF', '#EXT-X-DEFINE:NAME="x",VALUE="y"\n#EXTINF')])
+    media.replace('#EXTINF', '#EXT-X-BYTERANGE:10\n#EXTINF'), media.replace('#EXTINF', '#EXT-X-DEFINE:IMPORT="x"\n#EXTINF')])
     await assert.rejects(resolveDownloadPlan(selection, fetcher({ [source]: text }), new AbortController().signal), /unsupported|protected|range|complete/i);
 });
 

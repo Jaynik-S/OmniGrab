@@ -10,18 +10,6 @@ export interface HlsDownloadPlaylist {
   resources: ResourceGrant[]; duration?: number;
 }
 
-function attributes(value: string): Record<string, string> {
-  const result: Record<string, string> = Object.create(null);
-  let remaining = value.trim();
-  while (remaining) {
-    const match = /^([A-Z0-9-]+)=(?:"([^"\r\n]*)"|([^,\s"]+))(?:,|$)/.exec(remaining);
-    if (!match || result[match[1]] !== undefined) throw new Error('Unsupported HLS attributes');
-    result[match[1]] = match[2] ?? match[3];
-    remaining = remaining.slice(match[0].length).trim();
-  }
-  return result;
-}
-
 function byteRange(value: string, previous: ResourceGrant | undefined, url: string): ByteRange {
   const match = /^(\d+)(?:@(\d+))?$/.exec(value);
   if (!match) throw new Error('Unsupported HLS byte range');
@@ -38,62 +26,56 @@ const supported = new Set(['#EXTM3U', '#EXT-X-VERSION', '#EXT-X-INDEPENDENT-SEGM
   '#EXT-X-DISCONTINUITY-SEQUENCE', '#EXTINF', '#EXT-X-BYTERANGE', '#EXT-X-MAP', '#EXT-X-DISCONTINUITY',
   '#EXT-X-ENDLIST', '#EXT-X-PLAYLIST-TYPE', '#EXT-X-PROGRAM-DATE-TIME']);
 
-/** Stricter download-only interpretation; the discovery parser remains unchanged. */
+/** Consume the same resolved URIs and variant classifications as discovery.
+ * Only complete, clear media is granted. Playback hints never trim a saved file. */
 export function parseDownloadHls(text: string, requestedUrl: string, finalUrl: string): HlsDownloadPlaylist {
-  const info = parseHls(text, finalUrl);
-  if (info.protected) throw new Error('Protected HLS is unsupported');
   const result: HlsDownloadPlaylist = { text: '', master: false, videos: [], audio: [], resources: [] };
-  const normalized: string[] = [];
-  let stream: Record<string, string> | undefined;
+  const normalized = ['#EXTM3U'];
   let range: string | undefined;
   let previous: ResourceGrant | undefined;
   let segments = 0;
   let ended = false;
   let totalReferences = 0;
-  for (const raw of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) { normalized.push(line); continue; }
-    if (!line.startsWith('#')) {
+  const info = parseHls(text, finalUrl, entry => {
+    if (entry.kind === 'uri') {
       if (ended) throw new Error('Unsupported media after HLS end');
-      const url = resolveHttp(line, finalUrl);
-      if (stream) {
-        const dimensions = stream.RESOLUTION?.split('x').map(Number);
-        const audioOnly = !dimensions && stream.CODECS?.split(',').every(codec => /^(?:mp4a|ac-3|ec-3|opus|flac|alac)(?:\.|$)/i.test(codec.trim()));
-        if (!audioOnly) result.videos.push({ url, originalUrl: resolveHttp(line, requestedUrl), bandwidth: Number(stream.BANDWIDTH),
-          width: dimensions?.[0], height: dimensions?.[1], audioGroup: stream.AUDIO });
-        stream = undefined;
+      const { url, variant } = entry;
+      if (variant) {
+        if (variant.kind === 'video') result.videos.push({
+          url, originalUrl: resolveHttp(entry.reference, requestedUrl), bandwidth: variant.bandwidth!,
+          width: variant.width, height: variant.height, audioGroup: variant.audioGroup,
+        });
       } else {
         const grant: ResourceGrant = { url, ...(range !== undefined ? { range: byteRange(range, previous, url) } : {}) };
         result.resources.push(grant); previous = grant; range = undefined; segments++;
       }
       normalized.push(url); totalReferences += url.length;
-      continue;
+      return;
     }
+    const { line, tag, value, attrs, url } = entry;
     if (ended && line.startsWith('#EXT')) throw new Error('Unsupported HLS metadata after end');
-    const colon = line.indexOf(':');
-    const tag = colon < 0 ? line : line.slice(0, colon);
-    const value = colon < 0 ? '' : line.slice(colon + 1);
+    if (tag === '#EXT-X-ALLOW-CACHE' && (value === 'YES' || value === 'NO')) return;
+    if (tag === '#EXT-X-START' || tag === '#EXT-X-DATERANGE') return;
+    if (tag === '#EXT-X-DEFINE' && attrs?.NAME && Object.keys(attrs).length === 2) return;
+    if (tag === '#EXT-X-KEY' || tag === '#EXT-X-SESSION-KEY') {
+      if (attrs?.METHOD !== 'NONE') throw new Error('Protected HLS is unsupported');
+      if (tag === '#EXT-X-KEY' && Object.keys(attrs).length === 1) return;
+    }
     if (tag.startsWith('#EXT') && !supported.has(tag)) throw new Error('Unsupported HLS download construct');
     let normalizedLine = line;
-    if (tag === '#EXT-X-STREAM-INF') { result.master = true; stream = attributes(value); }
-    if (tag === '#EXT-X-MEDIA' || tag === '#EXT-X-I-FRAME-STREAM-INF' || tag === '#EXT-X-MAP') {
-      const attrs = attributes(value);
-      if (attrs.URI) {
-        const url = resolveHttp(attrs.URI, finalUrl); totalReferences += url.length;
-        // Consume whole quoted values so attribute-like text inside metadata stays literal.
-        normalizedLine = `${tag}:${value.replace(/([A-Z0-9-]+)=(?:"[^"\r\n]*"|[^,\s"]+)(,|$)/g,
-          (attribute, name: string, comma: string) => name === 'URI' ? `URI="${url}"${comma}` : attribute)}`;
-      }
-      if (tag !== '#EXT-X-MAP') result.master = true;
-      if (tag === '#EXT-X-MEDIA' && attrs.TYPE === 'AUDIO') {
-        if (attrs.DEFAULT && !['YES', 'NO'].includes(attrs.DEFAULT)) throw new Error('Unsupported HLS audio default');
-        result.audio.push({ group: attrs['GROUP-ID'], default: attrs.DEFAULT === 'YES', url: attrs.URI ? resolveHttp(attrs.URI, finalUrl) : undefined });
-      }
-      if (tag === '#EXT-X-MAP') {
-        if (!attrs.URI) throw new Error('Unsupported HLS map');
-        const url = resolveHttp(attrs.URI, finalUrl);
-        result.resources.push({ url, ...(attrs.BYTERANGE !== undefined ? { range: byteRange(attrs.BYTERANGE, undefined, url) } : {}) });
-      }
+    if (url) {
+      totalReferences += url.length;
+      // Consume whole quoted values so attribute-like text inside metadata stays literal.
+      normalizedLine = `${tag}:${value.replace(/([A-Z0-9-]+)=(?:"[^"\r\n]*"|[^,\s"]+)(,|$)/g,
+        (attribute, name: string, comma: string) => name === 'URI' ? `URI="${url}"${comma}` : attribute)}`;
+    }
+    if (tag === '#EXT-X-MEDIA' || tag === '#EXT-X-STREAM-INF' || tag === '#EXT-X-I-FRAME-STREAM-INF') result.master = true;
+    if (tag === '#EXT-X-MEDIA' && attrs?.TYPE === 'AUDIO') {
+      if (attrs.DEFAULT && !['YES', 'NO'].includes(attrs.DEFAULT)) throw new Error('Unsupported HLS audio default');
+      result.audio.push({ group: attrs['GROUP-ID'], default: attrs.DEFAULT === 'YES', url });
+    }
+    if (tag === '#EXT-X-MAP' && url) {
+      result.resources.push({ url, ...(attrs?.BYTERANGE !== undefined ? { range: byteRange(attrs.BYTERANGE, undefined, url) } : {}) });
     }
     if (['#EXT-X-VERSION', '#EXT-X-DISCONTINUITY-SEQUENCE'].includes(tag) &&
         (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) throw new Error('Unsupported HLS sequence or version');
@@ -103,7 +85,8 @@ export function parseDownloadHls(text: string, requestedUrl: string, finalUrl: s
     }
     if (tag === '#EXT-X-ENDLIST') ended = true;
     normalized.push(normalizedLine);
-  }
+  });
+  if (info.protected) throw new Error('Protected HLS is unsupported');
   if (totalReferences > MAX_REFERENCE_CHARS || result.resources.length > 10_000 || result.videos.length + result.audio.length > 10_000)
     throw new Error('Unsupported HLS reference limit');
   if (!result.master && (!ended || !segments || range !== undefined || !info.duration || !Number.isFinite(info.duration)))
