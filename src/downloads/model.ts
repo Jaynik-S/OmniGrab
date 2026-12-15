@@ -1,4 +1,4 @@
-/** Browser download contracts. Detection sources remain HLS; the saved output is MP4. */
+/** Browser download contracts. Both direct video and HLS produce an MP4. */
 export interface DownloadStartRequest {
   requestId: string; tabId: number; epoch: number; mediaId: string;
   instance: number; variantId?: string; filename?: string;
@@ -7,6 +7,8 @@ export interface DownloadSelection {
   tabId: number; epoch: number; mediaId: string; instance: number;
   pageUrl: string; frameId: number; documentId: string;
   sourceUrl: string; videoUrl: string; audioUrl?: string;
+  /** Present for a single direct MP4. Its observed content length may be unknown. */
+  direct?: { bytes?: number };
   /** Undefined means the fresh master chooses its highest normal video. */
   requestedVariantId?: string;
   width?: number; height?: number; filename: string; output: 'mp4';

@@ -9,6 +9,11 @@ export async function resolveDownloadPlan(selection: DownloadSelection, fetcher:
   if (!validSelection(selection)) throw new Error('Invalid download selection');
   signal.throwIfAborted();
   const plan: DownloadPlan = { selection: structuredClone(selection), manifests: [], resources: [] };
+  if (selection.direct) {
+    plan.resources.push({ url: selection.sourceUrl });
+    plan.estimatedMediaBytes = selection.direct.bytes;
+    return plan;
+  }
   const loaded = new Map<string, { playlist: ReturnType<typeof parseDownloadHls>; finalUrl: string }>();
   const load = async (url: string) => {
     signal.throwIfAborted();
