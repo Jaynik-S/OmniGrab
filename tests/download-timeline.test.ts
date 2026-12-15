@@ -6,6 +6,29 @@ import { resolve } from 'node:path';
 import { fixtureFetch, fixturePlan, MemoryOutput, scratch } from './download-fixtures.ts';
 import { remuxToMp4 } from '../src/downloads/remux.ts';
 import { parseDownloadHls } from '../src/downloads/hls-plan.ts';
+import { fragmentVideoLead } from '../src/downloads/mp4-timing.ts';
+
+test('a 90 kHz fragment uses the lowest signed offset across video runs only', () => {
+  const words = (...values:number[]) => {
+    const bytes = Buffer.alloc(4*values.length);
+    values.forEach((value,index)=>bytes.writeInt32BE(value,index*4));
+    return bytes;
+  };
+  const box = (type:string,...parts:Buffer[]) => {
+    const body = Buffer.concat(parts);
+    return Buffer.concat([words(8+body.length),Buffer.from(type),body]);
+  };
+  const init = box('moov',box('trak',box('tkhd',words(0,0,0,1)),
+    box('mdia',box('hdlr',words(0,0),Buffer.from('vide')),box('mdhd',words(0,0,0,90000)))));
+  const run = (offset:number) => box('trun',words(0x01000f01,1,4000,3754,100,0,offset));
+  const header = box('tfhd',words(0x20000,1));
+  const segment = box('moof',box('traf',box('tfhd',words(0x20000,2)),run(-90000)),
+    box('traf',header,run(0),run(-3753),run(-7507),run(11261)));
+  assert.equal(fragmentVideoLead(init,segment),7507/90000);
+  assert.equal(fragmentVideoLead(init,segment.subarray(0,segment.length-1)),0);
+  const truncated = box('trun',words(0x01000800,2,-3753));
+  assert.throws(()=>fragmentVideoLead(init,box('moof',box('traf',header,truncated))),/truncated/);
+});
 
 function timeline(path: string) {
   const { packets } = JSON.parse(execFileSync('ffprobe', ['-v','error','-show_entries',

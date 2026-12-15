@@ -51,7 +51,7 @@ Refreshing or navigating the page clears its earlier failed/interrupted download
 
 An unknown total size is normal for some playlists. OmniGrab checks browser storage before starting and enforces a limit as it writes. Transient HLS reads retry automatically. If a download fails, look beside its button for the reason or open **Download details** for the job ID, failure stage, HTTP status when available, and byte counts.
 
-See [download comparisons and reproduction steps](docs/DOWNLOAD_PARITY.md) and [HLS recovery tests](docs/HLS_DOWNLOAD_RELIABILITY.md).
+See [playback timing and Windows decoder tests](docs/PLAYBACK_TIMING.md), [download comparisons](docs/DOWNLOAD_PARITY.md) and [HLS recovery tests](docs/HLS_DOWNLOAD_RELIABILITY.md).
 
 Rescan checks current media elements and resource history and retries failed manifest probes. It does not start playback or force fresh network requests.
 
