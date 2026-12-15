@@ -1,5 +1,6 @@
 import { readManifestBody, MAX_MANIFEST_BYTES } from '../manifests/response.ts';
 import { parseDownloadHls } from './hls-plan.ts';
+import { playlistReadFailure, safeFailureCode } from './errors.ts';
 import { httpUrl, validSelection } from './validation.ts';
 import type { DownloadPlan, DownloadSelection, ResourceFetch } from './model.ts';
 
@@ -15,18 +16,21 @@ export async function resolveDownloadPlan(selection: DownloadSelection, fetcher:
     if (cached) return cached;
     let response: Response;
     try { response = await fetcher(url, { signal, credentials: 'include', redirect: 'follow' }); }
-    catch { signal.throwIfAborted(); throw new Error('Download manifest fetch failed'); }
-    if (!response.ok) { void response.body?.cancel().catch(() => {}); throw new Error('Download manifest response failed'); }
+    catch (error) { signal.throwIfAborted(); throw playlistReadFailure(error, 'download-playlist-fetch-failed'); }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      throw playlistReadFailure(`download-http:${response.status}`, 'download-playlist-fetch-failed');
+    }
     const finalUrl = response.url || url;
-    if (!httpUrl(finalUrl)) { void response.body?.cancel().catch(() => {}); throw new Error('Unsafe download manifest redirect'); }
+    if (!httpUrl(finalUrl)) { void response.body?.cancel().catch(() => {}); throw new Error('download-playlist-redirect'); }
     let text: string;
     try { text = await readManifestBody(response, MAX_MANIFEST_BYTES, signal); }
-    catch { signal.throwIfAborted(); throw new Error('Download manifest body limit or encoding failure'); }
+    catch (error) { signal.throwIfAborted(); throw playlistReadFailure(error, 'download-playlist-body-invalid'); }
     let playlist: ReturnType<typeof parseDownloadHls>;
     try { playlist = parseDownloadHls(text, url, finalUrl); }
     catch (error) {
       // Parser messages are fixed diagnostics; never surface input or transport URL values.
-      if (error instanceof Error && /^(?:Unsupported|Protected|A complete)/.test(error.message)) throw error;
+      if (error instanceof Error && (safeFailureCode(error.message) || /^(?:Unsupported|Protected|A complete)/.test(error.message))) throw error;
       throw new Error('Unsupported or malformed HLS download manifest');
     }
     const result = { playlist, finalUrl };
