@@ -2,6 +2,7 @@ import type { InputAudioTrack, InputVideoTrack } from 'mediabunny';
 import type { DownloadPlan, ResourceGrant } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
 import type { RemuxSourceAdapter } from './remux-source.ts';
+import { fragmentVideoLead } from './mp4-timing.ts';
 
 function signature(value: unknown): string {
   if (value instanceof ArrayBuffer) return [...new Uint8Array(value)].join(',');
@@ -73,8 +74,10 @@ export async function validateSegmentConfigurations(plan: DownloadPlan, sources:
 
 /** Gate unambiguous child URLs; a URL-only source callback cannot distinguish reused ranges or MAP identities. */
 export async function prepareSegmentValidation(plan: DownloadPlan, sources: RemuxSourceAdapter,
-  video: InputVideoTrack, audio: InputAudioTrack): Promise<void> {
+  video: InputVideoTrack, audio: InputAudioTrack): Promise<number> {
   const descriptors = [...segments(plan)];
+  const first = descriptors.find(segment => segment.video);
+  const lead = first?.map ? fragmentVideoLead(await sources.metadataPrefix(first.map), await sources.metadataPrefix(first)) : 0;
   const byUrl = new Map(descriptors.map(segment => [segment.url, segment]));
   const maps = new Map<string, string>();
   let ambiguous = byUrl.size !== descriptors.length;
@@ -86,7 +89,10 @@ export async function prepareSegmentValidation(plan: DownloadPlan, sources: Remu
       maps.set(segment.map.url, identity);
     }
   }
-  if (ambiguous) return validateSegmentConfigurations(plan, sources, video, audio);
+  if (ambiguous) {
+    await validateSegmentConfigurations(plan, sources, video, audio);
+    return lead;
+  }
   const validate = await segmentValidator(sources, video, audio);
   const validation = new Map<string, Promise<void>>();
   const gate = (url: string): Promise<void> => {
@@ -102,4 +108,5 @@ export async function prepareSegmentValidation(plan: DownloadPlan, sources: Remu
   for (const segment of descriptors) if (!initial.has(segment.playlistUrl)) {
     initial.add(segment.playlistUrl); await gate(segment.url);
   }
+  return lead;
 }

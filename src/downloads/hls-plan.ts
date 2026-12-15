@@ -55,6 +55,10 @@ export function parseDownloadHls(text: string, requestedUrl: string, finalUrl: s
     const { line, tag, value, attrs, url } = entry;
     if (ended && line.startsWith('#EXT')) throw new Error('Unsupported HLS metadata after end');
     if (tag === '#EXT-X-ALLOW-CACHE' && (value === 'YES' || value === 'NO')) return;
+    // The segmented reader interprets a nonzero sequence as elapsed live
+    // time. In a complete clear VOD it's an identifier, not a start delay.
+    // Keep the validated URLs and timings, including relative track offsets.
+    if (tag === '#EXT-X-MEDIA-SEQUENCE') return;
     if (tag === '#EXT-X-START' || tag === '#EXT-X-DATERANGE') return;
     if (tag === '#EXT-X-DEFINE' && attrs?.NAME && Object.keys(attrs).length === 2) return;
     if (tag === '#EXT-X-KEY' || tag === '#EXT-X-SESSION-KEY') {

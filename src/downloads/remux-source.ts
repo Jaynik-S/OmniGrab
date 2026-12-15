@@ -1,6 +1,6 @@
 import { BufferSource, CustomPathedSource, CustomSource, HLS_FORMATS, Input } from 'mediabunny';
 import type { SourceRef } from 'mediabunny';
-import type { DownloadPlan, ResourceFetch } from './model.ts';
+import type { DownloadPlan, ResourceFetch, ResourceGrant } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
 import { RemuxReadCache } from './remux-read-cache.ts';
 import type { ReadMetrics, ReadOptions } from './remux-read-cache.ts';
@@ -34,6 +34,15 @@ export class RemuxSourceAdapter {
 
   readonly fetch: ResourceFetch = async (input, init) => { this.check(); return this.reads.fetch(input, init); };
   settled(): Promise<void> { return this.reads.settled(); }
+
+  /** Inspect the selected initialization and first fragment through the
+   * same validated cache and exact range grants used by packet reads. */
+  async metadataPrefix(grant: ResourceGrant) {
+    const reader = this.reads.reader(grant.url);
+    const start = grant.range?.start ?? 0;
+    const end = grant.range ? grant.range.end + 1 : await reader.getSize();
+    return reader.read(start, Math.min(end, start + 256 * 1024));
+  }
 
   setSegmentGate(gate: (url: string) => Promise<void>): void {
     this.check();
