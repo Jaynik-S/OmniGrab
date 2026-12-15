@@ -185,6 +185,7 @@ test('disables protected, unknown-clearance, live and unsupported downloads with
     const tab: TabState = { id: 7, epoch: 1, url: 'https://page.test/', documents: { 0: 'doc-a' }, media: { [source.id]: source }, updatedAt: 1, dropped: 0, errors: [] };
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [], start: async () => { throw Error('must not start'); } });
     assert.ok(target.querySelector('.download-unavailable')?.textContent, JSON.stringify(more));
+    assert.equal(target.querySelector('.output'), null, 'unavailable media should not advertise an output');
     assert.equal(target.querySelector('.download-start'), null);
   }
 });

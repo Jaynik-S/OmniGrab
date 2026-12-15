@@ -89,7 +89,11 @@ try {
   const popupUrl = `chrome-extension://${extensionId}/popup/index.html`;
   let popup;
   const openPopup = async () => {
-    const wake = await context.newPage(); await wake.goto(popupUrl); await wake.close(); await page.bringToFront();
+    const wake = await context.newPage();
+    await wake.setViewportSize({ width: 800, height: 600 });
+    await wake.goto(popupUrl);
+    assert.equal(await wake.evaluate(() => document.body.getBoundingClientRect().width), 440, 'wide popup document');
+    await wake.close(); await page.bringToFront();
     const boot = await connectTarget(port, worker.url()); await boot.evaluate(() => chrome.action.openPopup()); boot.close();
     popup = await connectTarget(port, popupUrl);
   };
@@ -128,9 +132,12 @@ try {
   assert.equal(focus.active, true); assert.equal(focus.value, 'Keep my caret.mp4'); assert.equal(focus.start, 3); assert.equal(focus.end, 8); assert.equal(focus.direction, 'backward'); assert.equal(focus.quality, '720p');
   await sleep(800);
   const widthScreenshot = await capture('00-width-check');
-  const dimensions = await popup.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth, body: document.body.getBoundingClientRect().width, overflow: [...document.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right,text:e.textContent?.slice(0,100)})) }));
+  const dimensions = await popup.evaluate(() => ({ viewport: innerWidth, client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth, body: document.body.getBoundingClientRect().width, overflow: [...document.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right,text:e.textContent?.slice(0,100)})) }));
   report.widthEvidence = { dimensions, screenshot: widthScreenshot };
-  assert.equal(dimensions.body, 440); assert.ok(dimensions.scroll <= dimensions.client, JSON.stringify(dimensions)); assert.equal(dimensions.overflow.length, 0, JSON.stringify(dimensions));
+  // Newer Chromium can constrain the native surface below the 440px design width.
+  assert.ok(dimensions.viewport >= 320);
+  assert.equal(dimensions.body, Math.min(440, dimensions.viewport));
+  assert.ok(dimensions.scroll <= dimensions.client, JSON.stringify(dimensions)); assert.equal(dimensions.overflow.length, 0, JSON.stringify(dimensions));
   report.cases.push({ id: '720p-user-action-dedup-and-storage-focus-caret', job: streaming.jobs[0], jobFocus, focus, dimensions, screenshot: await capture('01-controls-progress') });
   await popup.evaluate(() => { setTimeout(() => window.close(), 50); return true; }); await sleep(150); popup.close();
   await openPopup();
@@ -164,7 +171,9 @@ try {
       if (reopen) {
         await popup.evaluate(() => { setTimeout(() => window.close(), 50); return true; }); await sleep(150); popup.close();
         await openPopup();
-        await until(() => popup.evaluate(() => !!document.querySelector('.download-controls select option')), Boolean, 'repeat controls after reopen');
+        await until(() => popup.evaluate(id => !!document.querySelector('.download-controls select option') &&
+          document.querySelector('[data-job-id="' + id + '"]')?.textContent.includes('Saved by Chrome'), previous.id),
+        Boolean, 'repeat controls and previous settled job after reopen');
       }
       const before = await snapshot();
       const buttonState = await popup.evaluate(() => {

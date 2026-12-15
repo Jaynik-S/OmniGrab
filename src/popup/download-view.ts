@@ -97,9 +97,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
   return {
     source(item: MediaItem, tab: TabState): HTMLElement {
       const section = element(document, 'section', undefined, 'download-controls');
-      section.append(element(document, 'p', 'Output: MP4 · Original video and audio', 'output'));
       const reason = unavailable(item, tab);
       if (reason) { section.append(element(document, 'p', reason, 'download-unavailable muted')); return section; }
+      section.append(element(document, 'p', 'Output: MP4 · Original video and audio', 'output'));
       const key = sourceKey(tab, item);
       const variants = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
