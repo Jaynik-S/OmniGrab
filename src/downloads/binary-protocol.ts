@@ -64,7 +64,8 @@ export function validateResponse(response: Response, request: BinaryRequest, res
     const match = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') ?? '');
     if (!request.range || !match || !match.slice(1).every(n => Number.isSafeInteger(Number(n))) || Number(match[1]) !== request.range.start || Number(match[2]) > request.range.end || Number(match[2]) < request.range.start || Number(match[2]) >= Number(match[3]) || Number(match[2]) !== Math.min(request.range.end, Number(match[3]) - 1) || length !== null && Number(length) !== Number(match[2]) - Number(match[1]) + 1) throw new Error('download-range-mismatch');
   } else if (restricted || request.range && request.range.start !== 0) throw new Error('download-range-mismatch');
-  else if (request.range && length === null) throw new Error('download-whole-length-required');
+  // An unrestricted request starting at zero may receive the entire object
+  // via chunked encoding. Both ends still enforce maxBytes during delivery.
 }
 export interface ProducerControl { ack(sequence: number, offset: number): void; abort(): void; settled: Promise<void>; }
 

@@ -34,6 +34,7 @@ export class RemuxReadCache {
   readonly metrics: ReadMetrics = { cachedBytes: 0, maximumCachedBytes: 0, inFlightBytes: 0, maximumInFlightBytes: 0,
     active: 0, maximumActive: 0, speculative: 0, maximumSpeculative: 0, requests: 0, cacheHits: 0 };
   private readonly cache = new Set<Block>();
+  private current?: Block;
   private readonly pending = new Map<string, Read>();
   private readonly operations = new Set<Promise<Block>>();
   private readonly queue: Read[] = [];
@@ -86,6 +87,7 @@ export class RemuxReadCache {
   private makeRoom(bytes: number) {
     while (this.metrics.cachedBytes + bytes > CACHE_LIMIT) {
       const oldest = this.cache.values().next().value!;
+      if (this.current === oldest) this.current = undefined;
       this.cache.delete(oldest); this.metrics.cachedBytes -= oldest.data.buffer.byteLength;
     }
   }
@@ -132,6 +134,7 @@ export class RemuxReadCache {
     const load = async (grant: ResourceGrant, offset: number) => {
       const block = await this.block(grant, offset);
       this.check();
+      if (this.cache.has(block)) this.current = block;
       if (!visited.has(block)) {
         visited.add(block);
         this.lookAhead(grant, offset);
@@ -144,6 +147,13 @@ export class RemuxReadCache {
         this.check();
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
             end - start > MAX_READ || end > (this.totals.get(url) ?? Infinity)) throw new Error('Invalid media request range');
+        // Consecutive packets usually share one validated block. A block is
+        // always contained in a single grant, including sparse byte ranges.
+        const hit = this.current;
+        if (hit?.url === url && start >= hit.start && end - 1 <= hit.end) {
+          this.metrics.cacheHits++;
+          return hit.data.slice(start - hit.start, end - hit.start);
+        }
         const bytes = new Uint8Array(end - start);
         for (let cursor = start; cursor < end;) {
           const grant = grants.find(g => !g.range || cursor >= g.range.start && cursor <= g.range.end);
@@ -309,7 +319,10 @@ export class RemuxReadCache {
       signal.throwIfAborted(); this.check();
       if (!response.ok) throw new Error(`download-media-http-${response.status}`);
       if (!response.body) throw new Error('Media response failed');
-      if (response.headers.has('Content-Encoding')) throw new Error('Encoded media range is unsupported');
+      const encoding = response.headers.get('Content-Encoding');
+      if (encoding && encoding !== 'identity') throw new Error('Encoded media range is unsupported');
+      const length = response.headers.get('Content-Length');
+      const chunked = response.status === 200 && length === null;
       let first = 0, last: number, total: number;
       if (response.status === 206) {
         const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '');
@@ -318,20 +331,21 @@ export class RemuxReadCache {
         if (![first, last, total].every(Number.isSafeInteger) || first !== requestStart || last < read.start || total <= last ||
           last !== Math.min(requestEnd, total - 1)) throw new Error('Invalid media response range');
       } else {
-        const length = response.headers.get('Content-Length'); total = Number(length); last = total - 1;
-        if (response.status !== 200 || read.grant.range || requestStart !== 0 || !length || !/^\d+$/.test(length) ||
+        total = chunked ? MAX_READ : Number(length); last = total - 1;
+        if (response.status !== 200 || read.grant.range || requestStart !== 0 ||
           !Number.isSafeInteger(total) || total <= read.start || total > MAX_READ) throw new Error('Media response ignored range');
         this.completeObjects.add(read.grant.url); this.ignoredOrigins.add(new URL(read.grant.url).origin);
       }
-      const expected = last - first + 1, length = response.headers.get('Content-Length');
+      let expected = last - first + 1;
       if (length !== null && (!/^\d+$/.test(length) || Number(length) !== expected)) throw new Error('Invalid media response length');
-      this.totals.set(read.grant.url, total);
+      if (!chunked) this.totals.set(read.grant.url, total);
       if (!read.speculative) this.lookAhead(read.grant, read.start);
       // Headers may arrive concurrently for unknown origins. Hold their physical leases,
       // but pull no body and allocate nothing until this separate complete-body gate opens.
       if (response.status === 200) releaseAllocation = await this.wholeAllocation(signal);
       signal.throwIfAborted();
-      const data = new Uint8Array(expected); allocated = data.buffer.byteLength;
+      const data = chunked ? new Uint8Array(new ArrayBuffer(0, { maxByteLength: MAX_READ })) : new Uint8Array(expected);
+      allocated = data.buffer.byteLength;
       this.metrics.inFlightBytes += allocated; this.metrics.maximumInFlightBytes = Math.max(this.metrics.maximumInFlightBytes, this.metrics.inFlightBytes);
       reader = response.body.getReader();
       const cancel = () => { cancellation ??= reader!.cancel(signal.reason).catch(() => {}); };
@@ -343,19 +357,30 @@ export class RemuxReadCache {
           if (chunk.done) break;
           this.onBytes(chunk.value.byteLength);
           if (received + chunk.value.byteLength > expected) throw new Error('Media read limit exceeded');
+          if (chunked) {
+            data.buffer.resize(received + chunk.value.byteLength);
+            this.metrics.inFlightBytes += chunk.value.byteLength;
+            this.metrics.maximumInFlightBytes = Math.max(this.metrics.maximumInFlightBytes, this.metrics.inFlightBytes);
+            allocated = data.byteLength;
+          }
           data.set(chunk.value, received); received += chunk.value.byteLength;
         }
       } finally { signal.removeEventListener('abort', cancel); }
+      if (chunked) {
+        if (received <= read.start) throw new Error('Truncated media response');
+        total = expected = received;
+        this.totals.set(read.grant.url, total);
+      }
       if (received !== expected) throw new Error('Truncated media response');
       this.check(); signal.throwIfAborted(); reader.releaseLock(); reader = undefined;
       let selected: Block | undefined;
       const block = (bytes: Uint8Array<ArrayBuffer>, offset: number): Block => ({ url: read.grant.url, start: first + offset,
         end: first + offset + bytes.length - 1, total, data: bytes, headers: new Headers(response!.headers), finalUrl: response!.url, redirected: response!.redirected });
-      if (expected <= this.window) {
+      if (expected <= this.window && !chunked) {
         selected = block(data, 0); this.metrics.inFlightBytes -= allocated; allocated = 0; this.retain(selected);
       } else {
-        // Complete objects can exceed cache capacity. Independent blocks prevent a small
-        // cached view from retaining an unaccounted 64 MiB backing buffer.
+        // Do not keep the resizable buffer's address-space reservation for
+        // each chunked object, or a large backing store for one small block.
         const selectedOffset = Math.floor((read.start - first) / this.window) * this.window;
         const copy = (offset: number) => {
           const end = Math.min(offset + this.window, data.length);
@@ -384,6 +409,7 @@ export class RemuxReadCache {
     if (this.disposed) return;
     this.disposed = true; this.lifetime.abort(); this.signal.removeEventListener('abort', this.dispose);
     this.stopQueued(this.lifetime.signal.reason); this.cache.clear(); this.totals.clear(); this.completeObjects.clear(); this.ignoredOrigins.clear(); this.lanes.length = 0; this.lanePositions.clear();
+    this.current = undefined;
     this.metrics.cachedBytes = 0;
   };
   async settled(): Promise<void> { while (this.operations.size) await Promise.allSettled([...this.operations]); }

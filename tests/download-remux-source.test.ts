@@ -641,3 +641,26 @@ test('packet reads span windows without building a response for every cached sam
     assert.equal(cache.metrics.requests,3);
   } finally {cache.dispose();await cache.settled();}
 });
+
+test('a complete chunked 200 response can supply an unrestricted segment through transport in one GET', async () => {
+  const url = base + 'chunked.m4s';
+  let requests = 0;
+  const transport = createDownloadTransport({jobId:'chunked', selection:pageSelection, validateDocument:async()=>true,
+    fetcher:async () => {
+      requests++;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1,2,3)); controller.enqueue(Uint8Array.of(4,5)); controller.close();
+        }
+      }));
+    }});
+  transport.grantResources([{url}]);
+  const source = new RemuxSourceAdapter(plan([{url}]),transport.fetch,new AbortController().signal,()=>{},{readWindowBytes:4});
+  try {
+    const first = await read(source,url,0,3);
+    assert.equal(first.response.headers.get('Content-Range'),'bytes 0-3/5');
+    assert.deepEqual([...(await read(source,url,4,4)).bytes],[5]);
+    assert.equal(requests,1);
+    assert.equal(source.metrics.cachedBytes,5);
+  } finally { source.dispose(); await source.settled(); await transport.dispose(); }
+});

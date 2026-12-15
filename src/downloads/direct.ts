@@ -38,15 +38,7 @@ export async function copyDirectMp4(plan: DownloadPlan, options: RemuxOptions, g
       signal.throwIfAborted();
       const end = Math.min(outputBytes + WINDOW, total ?? Infinity) - 1;
       const ranged = !total || total > WINDOW;
-      let response: Response;
-      try {
-        response = await fetcher(url, { signal, headers: ranged ? { Range: `bytes=${outputBytes}-${end}` } : {} });
-      } catch (error) {
-        // A chunked server can ignore Range without declaring a length. The ordinary
-        // GET remains subject to the transport's complete-response limit.
-        if (outputBytes || !ranged || !(error instanceof Error && error.message === 'download-whole-length-required')) throw error;
-        response = await fetcher(url, { signal });
-      }
+      const response = await fetcher(url, { signal, headers: ranged ? { Range: `bytes=${outputBytes}-${end}` } : {} });
       const reader = response.body?.getReader();
       if (!reader) throw Error('download-direct-invalid');
       const abort = () => { void reader.cancel().catch(() => {}); };
