@@ -92,8 +92,8 @@ export class RemuxReadCache {
   private response(block: Block, start: number, end: number): Response {
     const last = Math.min(end, block.end, start + RESPONSE_BYTES - 1), headers = new Headers(block.headers);
     headers.set('Content-Range', `bytes ${start}-${last}/${block.total}`); headers.set('Content-Length', String(last - start + 1));
-    // UrlSource asks open-ended ranges for packet reads with its cache disabled. Keep
-    // each body independently bounded, without Response's native typed-array body copy.
+    // Keep the fetch-compatible range API independently bounded. Packet reads
+    // below consume the same validated blocks without constructing HTTP responses.
     const bytes = block.data.slice(start - block.start, last - block.start + 1);
     const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(bytes); controller.close(); } });
     const response = new Response(body, { status: 206, headers });
@@ -118,21 +118,60 @@ export class RemuxReadCache {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start) throw new Error('Invalid media request range');
     const grant = this.plan.resources.find(g => g.url === url && (!g.range || start >= g.range.start && start <= g.range.end));
     if (!grant) throw new Error('Media resource is outside the download plan');
-    const requestedEnd = Math.min(end, grant.range?.end ?? Infinity);
-    const cached = this.find(url, start);
-    if (cached) {
-      this.metrics.cacheHits++; this.lookAhead(grant, start);
-      return this.response(cached, start, requestedEnd);
-    }
+    const block = await this.block(grant, start, callerSignal, { ...init, headers });
+    this.lookAhead(grant, start);
+    return this.response(block, start, Math.min(end, grant.range?.end ?? Infinity));
+  };
+
+  /** Mediabunny uses exclusive ends. Keep grants inclusive and never read a
+   * gap, even when adjacent ranges share a URL or a block outlives a probe. */
+  reader(url: string) {
+    const grants = this.plan.resources.filter(resource => resource.url === url);
+    if (!grants.length) throw new Error('Media resource is outside the download plan');
+    const visited = new WeakSet<Block>();
+    const load = async (grant: ResourceGrant, offset: number) => {
+      const block = await this.block(grant, offset);
+      this.check();
+      if (!visited.has(block)) {
+        visited.add(block);
+        this.lookAhead(grant, offset);
+      }
+      return block;
+    };
+    return {
+      getSize: async () => (await load(grants[0], grants[0].range?.start ?? 0)).total,
+      read: async (start: number, end: number) => {
+        this.check();
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start ||
+            end - start > MAX_READ || end > (this.totals.get(url) ?? Infinity)) throw new Error('Invalid media request range');
+        const bytes = new Uint8Array(end - start);
+        for (let cursor = start; cursor < end;) {
+          const grant = grants.find(g => !g.range || cursor >= g.range.start && cursor <= g.range.end);
+          if (!grant) throw new Error('Media resource is outside the download plan');
+          const block = await load(grant, cursor);
+          const next = Math.min(end, block.end + 1, (grant.range?.end ?? Infinity) + 1);
+          if (next <= cursor) throw new Error('Media response does not cover requested range');
+          bytes.set(block.data.subarray(cursor - block.start, next - block.start), cursor - start);
+          cursor = next;
+        }
+        return bytes;
+      },
+    };
+  }
+
+  private async block(grant: ResourceGrant, start: number, callerSignal?: AbortSignal | null, init?: RequestInit) {
+    this.check();
+    const cached = this.find(grant.url, start);
+    if (cached) { this.metrics.cacheHits++; return cached; }
     const bounds = this.bounds(grant, start);
     if (bounds.end < start) throw new Error('Media range is outside the object');
-    const read = this.own(grant, bounds.start, false, { ...init, headers });
+    const read = this.own(grant, bounds.start, false, init);
     if (read.speculative) { read.speculative = false; if (read.active) this.metrics.speculative--; this.pump(); }
     read.consumers++;
     try {
       const block = await this.wait(read.promise, callerSignal);
-      this.check(); callerSignal?.throwIfAborted(); this.lookAhead(grant, start);
-      return this.response(block, start, requestedEnd);
+      this.check(); callerSignal?.throwIfAborted();
+      return block;
     } finally {
       read.consumers--;
       if (!read.consumers && !read.speculative && this.pending.has(read.key)) {
@@ -142,7 +181,7 @@ export class RemuxReadCache {
         }
       }
     }
-  };
+  }
 
   private own(grant: ResourceGrant, start: number, speculative: boolean, init?: RequestInit): Read {
     const bounds = this.bounds(grant, start), key = this.key(grant, bounds.start);

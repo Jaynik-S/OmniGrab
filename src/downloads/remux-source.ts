@@ -1,4 +1,4 @@
-import { BufferSource, CustomPathedSource, HLS_FORMATS, Input, UrlSource } from 'mediabunny';
+import { BufferSource, CustomPathedSource, CustomSource, HLS_FORMATS, Input } from 'mediabunny';
 import type { SourceRef } from 'mediabunny';
 import type { DownloadPlan, ResourceFetch } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
@@ -10,7 +10,7 @@ export class RemuxSourceAdapter {
   private readonly plan: DownloadPlan;
   private readonly signal: AbortSignal;
   private readonly inputs = new Set<Input>();
-  private readonly sources = new Map<string, UrlSource>();
+  private readonly sources = new Map<string, CustomSource>();
   private readonly refs: SourceRef[] = [];
   private readonly reads: RemuxReadCache;
   readonly metrics: Readonly<ReadMetrics>;
@@ -59,9 +59,8 @@ export class RemuxSourceAdapter {
       this.check();
       let child = this.sources.get(request.path);
       if (!child) {
-        // Positive limits are soft in Mediabunny 1.62.1; our shared read cache owns the hard bound.
-        child = new UrlSource(request.path, { fetchFn: this.fetch, maxCacheSize: 0, parallelism: 1,
-          getRetryDelay: () => null, handleUnhandledError: error => { this.backgroundError ??= error; } });
+        child = new CustomSource({ ...this.reads.reader(request.path), maxCacheSize: 0,
+          handleUnhandledError: error => { this.backgroundError ??= error; } });
         this.refs.push(child.ref()); this.sources.set(request.path, child);
       }
       return child;

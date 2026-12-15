@@ -618,3 +618,26 @@ test('an exhausted server error retains its final safe HTTP status', async () =>
     assert.equal(attempts,3);
   } finally { source.dispose(); await source.settled(); }
 });
+
+test('packet reads span windows without building a response for every cached sample or granting holes', async () => {
+  const url = base + 'ranges.bin';
+  const ranges = [{url,range:{start:4,end:19}}, {url,range:{start:24,end:31}}];
+  const { RemuxReadCache } = await import('../src/downloads/remux-read-cache.ts');
+  const cache = new RemuxReadCache(plan(ranges), async (_url, init) => {
+    const [a,b] = new Headers(init?.headers).get('Range')!.slice(6).split('-').map(Number);
+    return new Response(Uint8Array.from({length:b-a+1},(_,i)=>a+i),{status:206,
+      headers:{'Content-Range':`bytes ${a}-${b}/32`,'Content-Length':String(b-a+1)}});
+  }, new AbortController().signal,()=>{},{prefetch:false,readWindowBytes:8});
+  try {
+    const source=cache.reader(url);
+    assert.equal(await source.getSize(),32);
+    const sample=await source.read(6,17);
+    assert.deepEqual([...sample],[6,7,8,9,10,11,12,13,14,15,16]);
+    assert.equal(sample.buffer.byteLength,11);
+    sample.fill(0);
+    assert.deepEqual([...await source.read(6,9)],[6,7,8]);
+    await assert.rejects(source.read(18,26),/outside/);
+    await assert.rejects(source.read(0,5),/outside/);
+    assert.equal(cache.metrics.requests,3);
+  } finally {cache.dispose();await cache.settled();}
+});
