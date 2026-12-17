@@ -1,3 +1,6 @@
+import { rememberVideo } from './preview.ts';
+import { declaredMedia } from './declarations.ts';
+import { mediaPath } from '../core/classify.ts';
 import type { Observation } from '../core/model.ts';
 
 export type CollectedObservation = Omit<Observation, 'tabId' | 'frameId' | 'documentId' | 'epoch' | 'observedAt'>;
@@ -34,6 +37,8 @@ function scan(root: Node, document: Document, pageUrl: string, visitShadow?: (ro
   const pending: Node[] = [root];
   const observations: CollectedObservation[] = [];
   const base = baseUrl(document, pageUrl);
+  const declarations: CollectedObservation[] = [];
+  let scripts = 0;
   let visited = 0;
   while (pending.length && visited++ < MAX_NODES && observations.length < MAX_OBSERVATIONS) {
     const node = pending.pop()!;
@@ -42,6 +47,9 @@ function scan(root: Node, document: Document, pageUrl: string, visitShadow?: (ro
       if (element.localName === 'video' || element.localName === 'audio') {
         observations.push(...mediaSources(element as HTMLMediaElement, document, pageUrl, base).slice(0, MAX_OBSERVATIONS - observations.length));
       }
+      if (declarations.length < 24 && (element.localName === 'meta' ||
+          element.localName === 'script' && element.getAttribute('type')?.toLowerCase() === 'application/ld+json' && scripts++ < 8))
+        declarations.push(...declaredMedia(element, base));
       if (element.shadowRoot) {
         visitShadow?.(element.shadowRoot);
         pending.push(element.shadowRoot);
@@ -52,7 +60,8 @@ function scan(root: Node, document: Document, pageUrl: string, visitShadow?: (ro
       if (child.nodeType === 1) pending.push(child);
     }
   }
-  return observations;
+  // Actual players always get first use of the observation budget.
+  return observations.concat(declarations.slice(0, Math.min(24, MAX_OBSERVATIONS - observations.length)));
 }
 
 function mediaSources(media: HTMLMediaElement, document: Document, pageUrl: string, base: string): CollectedObservation[] {
@@ -60,8 +69,9 @@ function mediaSources(media: HTMLMediaElement, document: Document, pageUrl: stri
   if (!elementId) { elementId = `media-${++nextId}`; ids.set(media, elementId); }
   const current = sourceUrl(media.currentSrc, base) ?? sourceUrl(media.getAttribute('src'), base);
   const video = media as HTMLVideoElement;
+  if (media.localName === 'video') rememberVideo(elementId, video);
   const shared = {
-    method: 'dom' as const, elementId, pageUrl, title: document.title.slice(0, 512),
+    method: 'dom' as const, elementId, pageUrl, audioElement: media.localName === 'audio', title: document.title.slice(0, 512),
     poster: sourceUrl(media.getAttribute('poster'), base, false),
   };
   const found = new Map<string, CollectedObservation>();
@@ -98,7 +108,7 @@ export function collectResources(entries: Iterable<ResourceEntry>, pageUrl: stri
     if (!url) continue;
     const pathname = new URL(url).pathname;
     if (/\.(?:m4s|ts|vtt|srt|key)$/i.test(pathname)) continue;
-    if (!/\.(?:mp4|m4v|mov|webm|ogv|ogg|mp3|m4a|aac|wav|flac|m3u8|mpd)$/i.test(pathname)
+    if (!mediaPath(pathname)
       && entry.initiatorType !== 'video' && entry.initiatorType !== 'audio') continue;
     found.set(url, { url, method: 'resource', pageUrl });
   }
@@ -120,7 +130,7 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
   let stopped = false;
   const emit = (batch: CollectedObservation[]) => {
     const changed = batch.filter(item => {
-      const key = `${item.elementId}:${item.url}`;
+      const key = `${item.method}:${item.elementId}:${item.url}`;
       const value = JSON.stringify(item);
       if (recent.get(key) === value) return false;
       recent.delete(key);
@@ -158,13 +168,14 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
         schedule(target.localName === 'source' ? target.parentNode ?? target : target);
       } else {
         // Source insertion/removal also refreshes the owning media element.
-        if ((record.target as Element).localName === 'video' || (record.target as Element).localName === 'audio') schedule(record.target);
+        const target = record.target as Element;
+        if (target.localName === 'video' || target.localName === 'audio' || target.localName === 'script') schedule(target);
         for (const node of record.addedNodes) if (node.nodeType === 1) schedule(node);
       }
     }
   }) : undefined;
   const events = ['loadstart', 'loadedmetadata', 'durationchange', 'emptied', 'loadeddata'];
-  const mutationOptions = { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'type', 'poster'] };
+  const mutationOptions = { subtree: true, childList: true, attributes: true, attributeFilter: ['src', 'type', 'poster', 'content'] };
   function prune() {
     let removed = false;
     for (const root of observed) {

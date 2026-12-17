@@ -1,6 +1,6 @@
-import { BufferSource, CustomPathedSource, HLS_FORMATS, Input, UrlSource } from 'mediabunny';
+import { BufferSource, CustomPathedSource, CustomSource, HLS_FORMATS, Input } from 'mediabunny';
 import type { SourceRef } from 'mediabunny';
-import type { DownloadPlan, ResourceFetch } from './model.ts';
+import type { DownloadPlan, ResourceFetch, ResourceGrant } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
 import { RemuxReadCache } from './remux-read-cache.ts';
 import type { ReadMetrics, ReadOptions } from './remux-read-cache.ts';
@@ -10,7 +10,7 @@ export class RemuxSourceAdapter {
   private readonly plan: DownloadPlan;
   private readonly signal: AbortSignal;
   private readonly inputs = new Set<Input>();
-  private readonly sources = new Map<string, UrlSource>();
+  private readonly sources = new Map<string, CustomSource>();
   private readonly refs: SourceRef[] = [];
   private readonly reads: RemuxReadCache;
   readonly metrics: Readonly<ReadMetrics>;
@@ -34,6 +34,15 @@ export class RemuxSourceAdapter {
 
   readonly fetch: ResourceFetch = async (input, init) => { this.check(); return this.reads.fetch(input, init); };
   settled(): Promise<void> { return this.reads.settled(); }
+
+  /** Inspect the selected initialization and first fragment through the
+   * same validated cache and exact range grants used by packet reads. */
+  async metadataPrefix(grant: ResourceGrant) {
+    const reader = this.reads.reader(grant.url);
+    const start = grant.range?.start ?? 0;
+    const end = grant.range ? grant.range.end + 1 : await reader.getSize();
+    return reader.read(start, Math.min(end, start + 256 * 1024));
+  }
 
   setSegmentGate(gate: (url: string) => Promise<void>): void {
     this.check();
@@ -59,9 +68,8 @@ export class RemuxSourceAdapter {
       this.check();
       let child = this.sources.get(request.path);
       if (!child) {
-        // Positive limits are soft in Mediabunny 1.62.1; our shared read cache owns the hard bound.
-        child = new UrlSource(request.path, { fetchFn: this.fetch, maxCacheSize: 0, parallelism: 1,
-          getRetryDelay: () => null, handleUnhandledError: error => { this.backgroundError ??= error; } });
+        child = new CustomSource({ ...this.reads.reader(request.path), maxCacheSize: 0,
+          handleUnhandledError: error => { this.backgroundError ??= error; } });
         this.refs.push(child.ref()); this.sources.set(request.path, child);
       }
       return child;

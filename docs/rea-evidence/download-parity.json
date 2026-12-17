@@ -1,0 +1,290 @@
+{
+  "scope": "Loopback-generated H.264/AAC, fresh profile per extension. Status and counts exclude browsing outside the fixture server.",
+  "chromium": "159.0.8154.6",
+  "omniVersion": "0.1.0",
+  "finalEngineCommit": "7e867a9",
+  "reference": {
+    "name": "Video DownloadHelper",
+    "version": "10.7.9.2",
+    "reaVersion": "6.5.0",
+    "reaEvidenceId": "ev_9a5ee6505e997f964c4a6700b1019529b0423294d72f7e0e97efe7c739a67fd9",
+    "packageRoot": "8e0d27648fc0ccff33ccb4baec7ce3870a55bbed14545fa58f051f4fbdc0e763",
+    "downloadWorkerSha256": "664f4dc3675ac357af662a6bae884862aa3ca7de840796438cc14c287efbbd86",
+    "partialSemanticGraph": true
+  },
+  "baseline": [
+    {
+      "scenario": "short",
+      "playlistHttp": 200,
+      "requests": 1,
+      "code": "download-processing-failed",
+      "inputBytes": 0,
+      "outputBytes": 0
+    },
+    {
+      "scenario": "plain",
+      "playlistHttp": 200,
+      "requests": 1,
+      "code": "download-storage-budget-unknown",
+      "inputBytes": 0,
+      "outputBytes": 0
+    }
+  ],
+  "comparison": [
+    {
+      "scenario": "long",
+      "width": 320,
+      "height": 180,
+      "frames": 62343,
+      "channels": 2,
+      "sharedEncodedTrackHashes": [
+        "0,v,SHA256=849cf9d65d15a45e041b34666909ea5ad017cce2dcba0365e46bbc6528899e29",
+        "1,a,SHA256=0264b469373cea6907c53d32e309763d21fe828315d0cce53dc8a028bc16e78b"
+      ],
+      "omni": {
+        "clickToSavedMs": 5712,
+        "postClickRequests": 436,
+        "durationSeconds": 2600.243629,
+        "bytes": 69016212
+      },
+      "reference": {
+        "clickToSavedMs": 4523,
+        "postClickRequests": 437,
+        "durationSeconds": 2600.256,
+        "bytes": 69099968
+      }
+    },
+    {
+      "scenario": "short",
+      "width": 1920,
+      "height": 1080,
+      "frames": 328,
+      "channels": 2,
+      "sharedEncodedTrackHashes": [
+        "0,v,SHA256=8735e77512c8c2d196cf5b3179793d209134ad8e3fbfab8f70c90a733f996ac5",
+        "1,a,SHA256=896443d940f28f31833e58204545db9dec28b43b7cd4ffec9f41d29db9d4ef32"
+      ],
+      "omni": {
+        "clickToSavedMs": 728,
+        "postClickRequests": 5,
+        "durationSeconds": 13.701337,
+        "bytes": 2673246
+      },
+      "reference": {
+        "clickToSavedMs": 365,
+        "postClickRequests": 6,
+        "durationSeconds": 13.701333,
+        "bytes": 2673822
+      }
+    },
+    {
+      "scenario": "separate",
+      "width": 1920,
+      "height": 1080,
+      "frames": 12,
+      "channels": 1,
+      "sharedEncodedTrackHashes": [
+        "0,v,SHA256=3583c32855aac2db1a3ce9b2f2596fccaa45028e52e4f3f0eb8f2818c9e5c4c1",
+        "1,a,SHA256=80e393ab0617f97b697bdb62fee559c02c7100babb27045dfeae483cbaca1c6f"
+      ],
+      "omni": {
+        "clickToSavedMs": 487,
+        "postClickRequests": 12,
+        "durationSeconds": 1.221333,
+        "bytes": 544827
+      },
+      "reference": {
+        "clickToSavedMs": 375,
+        "postClickRequests": 13,
+        "durationSeconds": 1.237333,
+        "bytes": 545119
+      }
+    },
+    {
+      "scenario": "direct",
+      "width": 1920,
+      "height": 1080,
+      "frames": 328,
+      "channels": 2,
+      "sharedEncodedTrackHashes": [
+        "0,v,SHA256=8735e77512c8c2d196cf5b3179793d209134ad8e3fbfab8f70c90a733f996ac5",
+        "1,a,SHA256=896443d940f28f31833e58204545db9dec28b43b7cd4ffec9f41d29db9d4ef32"
+      ],
+      "omni": {
+        "clickToSavedMs": 457,
+        "postClickRequests": 1,
+        "durationSeconds": 13.680333,
+        "bytes": 2673806
+      },
+      "reference": {
+        "clickToSavedMs": 286,
+        "postClickRequests": 1,
+        "durationSeconds": 13.701333,
+        "bytes": 2673830
+      }
+    }
+  ],
+  "finalOmni": [
+    {
+      "scenario": "long",
+      "passed": true,
+      "save": "complete",
+      "frames": 62343,
+      "bytes": 69016212
+    },
+    {
+      "scenario": "short",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673246
+    },
+    {
+      "scenario": "separate",
+      "passed": true,
+      "save": "complete",
+      "frames": 12,
+      "bytes": 544827
+    },
+    {
+      "scenario": "direct",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673806
+    },
+    {
+      "scenario": "plain",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673246
+    },
+    {
+      "scenario": "range",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673246
+    },
+    {
+      "scenario": "redirect",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673246
+    },
+    {
+      "scenario": "ts720",
+      "passed": true,
+      "save": "complete",
+      "frames": 12,
+      "bytes": 268394
+    },
+    {
+      "scenario": "chunked",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673246
+    },
+    {
+      "scenario": "denied",
+      "passed": true,
+      "save": "none",
+      "failure": "download-media-http-403",
+      "stage": "media"
+    },
+    {
+      "scenario": "unavailable",
+      "passed": true,
+      "save": "none",
+      "failure": "download-media-http-503",
+      "stage": "media"
+    },
+    {
+      "scenario": "retry",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673246
+    },
+    {
+      "scenario": "mixedhls",
+      "passed": true,
+      "save": "complete",
+      "frames": 62343,
+      "bytes": 69016212
+    },
+    {
+      "scenario": "mixeddirect",
+      "passed": true,
+      "save": "complete",
+      "frames": 328,
+      "bytes": 2673806
+    }
+  ],
+  "nativeChecks": {
+    "recovery": [
+      "actual-chrome-download-complete",
+      "full-57m04s-real-chrome-save-with-late-response-recovery",
+      "retry-after-real-processing-failure",
+      "midway-cancel-immediately-starts-next",
+      "cancel-deadline-positive-worker-termination",
+      "refresh-clears-stale-ownership-and-starts-next",
+      "zero-byte-FIFO-jobs-progress-after-transient-cleanup-failure",
+      "closing-source-releases-running-job-without-popup-reconcile"
+    ],
+    "longSave": {
+      "durationSeconds": 3424.021333,
+      "videoPackets": 102720,
+      "audioPackets": 160501,
+      "decodeExitCode": 0,
+      "injected": [
+        "one HTTP503",
+        "one late truncated body"
+      ],
+      "playback": [
+        {
+          "requested": 1,
+          "currentTime": 1.140347,
+          "frames": 38
+        },
+        {
+          "requested": 1712,
+          "currentTime": 1712.147871,
+          "frames": 167
+        },
+        {
+          "requested": 3422,
+          "currentTime": 3422.14019,
+          "frames": 236
+        }
+      ]
+    },
+    "failures": [
+      "actual-chrome-download-complete",
+      "native-media-expired",
+      "native-media-truncated",
+      "native-protected-source-admission-no-key-or-media"
+    ],
+    "popup": [
+      "real-two-quality-action-popup",
+      "720p-user-action-dedup-and-storage-focus-caret",
+      "close-reopen-current-job",
+      "UI-cancel-retry-independent-saved-file-validation",
+      "explicit-same-selection-new-intent",
+      "reopen-explicit-same-selection-new-intent"
+    ],
+    "storage": [
+      "actual-chrome-download-complete",
+      "storage-preflight-insufficient",
+      "storage-preflight-unavailable",
+      "media-only-unknown-budget",
+      "actual-worker-storage-quota",
+      "actual-worker-storage-write",
+      "actual-worker-storage-directory",
+      "ordinary-save-after-storage-failures"
+    ]
+  }
+}

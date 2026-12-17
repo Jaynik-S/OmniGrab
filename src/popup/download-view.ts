@@ -1,7 +1,14 @@
 import type { MediaItem, TabState } from '../core/model.ts';
-import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
+import { directMp4 } from '../core/classify.ts';
+import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
 import type { JobOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
+
+const stages: Record<DownloadFailureStage, string> = {
+  selection: 'Source selection', startup: 'Startup', playlist: 'Playlist resolution',
+  media: 'Media retrieval', storage: 'Temporary storage', remux: 'Media processing',
+  finalizing: 'MP4 finalization', saving: 'Browser save', cleanup: 'Cleanup',
+};
 
 export interface DownloadViewOptions {
   jobs: DownloadJob[];
@@ -37,12 +44,14 @@ function sourceKey(tab: TabState, item: MediaItem): string {
 }
 function unavailable(item: MediaItem, tab: TabState): string | undefined {
   if (item.type === 'blob' || !httpUrl(item.url)) return 'A local blob is not a downloadable remote source.';
-  if (item.type !== 'hls') return 'MP4 output currently supports HLS sources only.';
+  if (item.type === 'direct' && !directMp4(item)) return 'Only confirmed, complete MP4 video files can be saved directly.';
+  if (item.type !== 'hls' && item.type !== 'direct') return 'MP4 output supports HLS and direct MP4 video files.';
+  if (!item.frameIds.some(frame => item.documentIds.includes(tab.documents[frame]))) return 'The source document is no longer available. Rescan the page.';
+  if (item.type === 'direct') return;
   if (item.status !== 'confirmed') return 'Confirm the HLS source before downloading.';
   if (item.protected === true) return 'Protected media is not supported.';
   if (item.protected !== false) return 'Source protection has not been checked yet.';
   if (item.live === true) return 'Live HLS is not supported; a complete VOD source is required.';
-  if (!item.frameIds.some(frame => item.documentIds.includes(tab.documents[frame]))) return 'The source document is no longer available. Rescan the page.';
   if (item.variants.length && !item.variants.some(v => v.kind === 'video' && httpUrl(v.url))) return 'No supported video rendition was confirmed.';
 }
 function getState(target: HTMLElement, options: DownloadViewOptions, redraw: () => void): ViewState {
@@ -97,9 +106,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
   return {
     source(item: MediaItem, tab: TabState): HTMLElement {
       const section = element(document, 'section', undefined, 'download-controls');
-      section.append(element(document, 'p', 'Output: MP4 · Original video and audio', 'output'));
       const reason = unavailable(item, tab);
       if (reason) { section.append(element(document, 'p', reason, 'download-unavailable muted')); return section; }
+      const direct = item.type === 'direct';
       const key = sourceKey(tab, item);
       const variants = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
@@ -111,24 +120,25 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       filename.type = 'text'; filename.maxLength = 255; filename.value = form.filename;
       filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', 'MP4 filename');
       filename.addEventListener('input', () => { form.filename = filename.value; updateButton(); });
-      filenameLabel.append(filename); section.append(filenameLabel);
-      const qualityLabel = element(document, 'label', 'Quality');
+      filenameLabel.append(filename);
+      const rename = element(document, 'details', undefined, 'rename');
+      rename.append(element(document, 'summary', 'Rename'), filenameLabel);
+      const qualityLabel = element(document, 'label', undefined, 'quality');
       const quality = element(document, 'select') as HTMLSelectElement;
       quality.dataset.control = key + ':quality'; quality.setAttribute('aria-label', 'Video quality');
       if (selectedUnavailable()) {
         const unavailable = element(document, 'option', 'Selected quality (unavailable)') as HTMLOptionElement;
         unavailable.value = form.variantId!; unavailable.selected = true; quality.append(unavailable);
-      } else if (!variants.length) quality.append(element(document, 'option', 'Source quality'));
+      }
       for (const variant of variants) {
         const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : 'Source quality') as HTMLOptionElement;
         option.value = variant.id; option.selected = variant.id === form.variantId; quality.append(option);
       }
-      quality.disabled = !variants.length && !selectedUnavailable();
       quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
-      qualityLabel.append(quality); section.append(qualityLabel);
+      if (!direct && (variants.length || selectedUnavailable())) { qualityLabel.append(quality); section.append(qualityLabel); }
       const selectionMessage = element(document, 'p', undefined, 'download-unavailable muted');
-      section.append(selectionMessage);
-      const button = element(document, 'button', 'Download MP4', 'download-start') as HTMLButtonElement;
+      selectionMessage.setAttribute('role', 'status');
+      const button = element(document, 'button', 'Download', 'download-start') as HTMLButtonElement;
       button.type = 'button'; button.dataset.control = key + ':download';
       const intent = () => JSON.stringify(['start', key, form.variantId, form.filename]);
       function intentStatus() {
@@ -144,8 +154,20 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         const current = intent();
         const { accepted, renewable, unsettled } = intentStatus();
         button.disabled = state.pending.has(current) || unsettled || accepted && !renewable || !form.filename.trim() || selectedUnavailable();
-        selectionMessage.textContent = selectedUnavailable() ? 'Selected quality is no longer confirmed. Choose an available rendition.' : '';
-        button.textContent = state.pending.has(current) ? 'Starting…' : renewable ? 'Download again' : accepted ? 'Download started' : 'Download MP4';
+        // History may be below the popup viewport. Show the relevant error in
+        // place, including after a popup reopen or a retry started in history.
+        let latest: DownloadJob | undefined;
+        for (const job of options.jobs) {
+          const s = job.selection;
+          if (s.tabId === tab.id && s.epoch === tab.epoch && s.mediaId === item.id &&
+              s.instance === (item.instance ?? 0) && s.requestedVariantId === form.variantId &&
+              (!latest || job.createdAt >= latest.createdAt)) latest = job;
+        }
+        const failure = latest?.phase === 'failed' || latest?.phase === 'interrupted' ? latest.failure : undefined;
+        selectionMessage.className = failure ? 'download-unavailable error' : 'download-unavailable muted';
+        selectionMessage.textContent = selectedUnavailable() ? 'Selected quality is no longer confirmed. Choose an available rendition.' :
+          failure?.message ?? '';
+        button.textContent = state.pending.has(current) ? 'Starting…' : renewable ? 'Download again' : accepted ? 'Download started' : 'Download';
       }
       updateButton();
       button.addEventListener('click', () => {
@@ -159,12 +181,17 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
           if (accepted) { accepted.jobId = job.id; persistIntents(state, options); }
         });
       });
-      section.append(button, feedback(document, state, intent()));
+      section.append(button, selectionMessage, feedback(document, state, intent()), rename);
       return section;
     },
     jobs(tab?: TabState): HTMLElement {
-      const section = element(document, 'section', undefined, 'download-jobs');
-      section.setAttribute('aria-label', 'Downloads'); section.append(element(document, 'h2', 'Downloads'));
+      const section = element(document, 'details', undefined, 'download-jobs');
+      const summary = element(document, 'summary', 'Downloads');
+      const running = options.jobs.filter(job => active.has(job.phase)).length;
+      const failed = options.jobs.filter(job => job.phase === 'failed' || job.phase === 'interrupted').length;
+      const counts = [running && `${running} active`, failed && `${failed} failed`].filter(Boolean);
+      summary.append(element(document, 'span', counts.join(' · ') || String(options.jobs.length)));
+      section.append(summary);
       // A history record always owns its immutable selection, including after navigation or tab changes.
       const jobs = [...options.jobs].sort((a, b) => b.createdAt - a.createdAt);
       if (!jobs.length) section.append(element(document, 'p', 'No downloads yet.', 'muted'));
@@ -177,14 +204,16 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         article.append(element(document, 'p', `${sameSource ? 'Current source' : 'Earlier / other source'} · MP4${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const technical = element(document, 'details', undefined, 'job-details');
         technical.append(element(document, 'summary', 'Download details'),
-          element(document, 'p', `Tab ${job.selection.tabId} · HLS to MP4${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
+          element(document, 'p', `Job ${job.id} · Tab ${job.selection.tabId} · ${job.selection.direct ? 'Direct MP4' : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const phase = job.phase === 'processing' && job.progress.phase === 'finalizing' ? 'Finalizing MP4' : {
-          queued: 'Queued', resolving: 'Resolving HLS', processing: 'Processing media', 'ready-to-save': 'Preparing browser save',
+          queued: 'Queued', resolving: job.selection.direct ? 'Preparing file' : 'Resolving HLS', processing: job.selection.direct ? 'Copying media' : 'Processing media', 'ready-to-save': 'Preparing browser save',
           saving: 'Saving in Chrome', complete: 'Saved by Chrome', canceled: 'Canceled', interrupted: 'Interrupted', failed: 'Failed',
         }[job.phase];
         article.append(element(document, 'p', phase, 'job-phase'));
         const p = job.progress;
-        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · Total size unknown`, 'muted'));
+        const size = p.estimatedMediaBytes ? `Estimated media size: ${p.estimatedMediaBytes.toLocaleString()} bytes` :
+          job.phase === 'complete' ? `Saved size: ${p.outputBytes.toLocaleString()} bytes` : 'Total size unknown';
+        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · ${size}`, 'muted'));
         if (p.seconds !== undefined && p.duration !== undefined && p.duration > 0) {
           const progress = element(document, 'progress') as HTMLProgressElement;
           progress.max = p.duration; progress.value = Math.min(p.seconds, p.duration); progress.setAttribute('aria-label', 'Media time processed');
@@ -192,7 +221,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         }
         if (job.failure) {
           article.append(element(document, 'p', job.failure.message, 'error'));
-          technical.append(element(document, 'p', job.failure.code, 'muted'));
+          const {stage, httpStatus, code} = job.failure;
+          technical.append(element(document, 'p', [stage && stages[stage], httpStatus && `HTTP ${httpStatus}`, code]
+            .filter(Boolean).join(' · '), 'muted'));
         }
         if (job.phase === 'complete') article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
         const cleanupPending = !active.has(job.phase) && !!(job.attachment || job.tempFile);

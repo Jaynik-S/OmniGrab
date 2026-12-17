@@ -157,12 +157,27 @@ export function retryManifests(s: Snapshot, tabId: number): Snapshot {
 export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: ProbeJob } {
   const old = s.tabs[o.tabId];
   if (!old || o.epoch !== undefined && o.epoch !== old.epoch || o.documentId && old.documents[o.frameId] && o.documentId !== old.documents[o.frameId]) return { state: s };
+  // The player and Resource Timing report the requested URL. Response headers
+  // describe the final URL. Bind only exact aliases observed in the same frame.
+  const from = o.method === 'network' && o.redirectedFrom ? normalizeUrl(o.redirectedFrom) : undefined;
+  if (o.method !== 'network') {
+    const original = normalizeUrl(o.url);
+    const match = original && Object.values(old.media).find(item => item.frameIds.includes(o.frameId) && item.redirects?.includes(original));
+    if (match) o = { ...o, url: match.url };
+  }
   const classification = classify(o);
   const url = classification?.kind === 'blob' ? o.url : normalizeUrl(o.url);
   if (!url) return { state: s };
-  const owner = Object.values(old.media).find(m => m.url !== url && ownsUrl(m, url));
+  const owner = Object.values(old.media).find(m => m.url !== url && (ownsUrl(m, url) || from && ownsUrl(m, from)));
   const rejection = rejectedResponseReason(o);
+  if (owner && o.method === 'adapter') return { state: s };
   if (!classification && !owner && !(rejection && old.media[url])) return { state: s };
+  // An already-owned transport packet is not a new detection. Keep new provenance, child work
+  // and errors, and periodically refresh activity without persisting the whole tab per segment.
+  if (owner && !owner.childUrls.includes(url) && !rejection && !o.elementId &&
+      owner.frameIds.includes(o.frameId) && owner.methods.includes(o.method) &&
+      (!o.documentId || owner.documentIds.includes(o.documentId)) &&
+      owner.lastSegmentAt !== undefined && (o.observedAt ?? Date.now()) - owner.lastSegmentAt < 30_000) return { state: s };
   const tab = structuredClone(old);
   if (!persistedText(url) || o.documentId !== undefined && !persistedText(o.documentId)) {
     dropped(tab, 1, 'value-limit'); return { state: replace(s, tab) };
@@ -189,11 +204,27 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   // The guard above guarantees classification for every newly created candidate.
   const item: MediaItem = existing ?? { id: url, url, instance: s.revision + 1, type: classification!.kind, status: classification!.status,
     methods: [], frameIds: [], documentIds: [], elementIds: [], firstSeen: now, lastSeen: now, variants: [], childUrls: [], segmentUrls: [], reason: classification!.reason };
+  if (!owner && from && from !== url && classification) {
+    const previous = tab.media[from];
+    if (!previous || !previous.methods.includes('network') && previous.frameIds.every(frame => frame === o.frameId)) {
+      item.redirects = unique(item.redirects ?? [], [from], 16);
+      if (previous) {
+        mergeProvenance(tab, item, previous);
+        item.width ??= previous.width; item.height ??= previous.height;
+        item.title ??= previous.title; item.poster ??= previous.poster;
+        if (previous.declaredTitle) item.declaredTitle = true;
+        item.duration ??= previous.duration; item.audioElement ??= previous.audioElement;
+        if (item.type === 'direct' && previous.type === 'direct' && previous.status === 'confirmed') item.status = 'confirmed';
+        delete tab.media[from];
+      }
+    }
+  }
+  if (owner && !owner.childUrls.includes(url)) item.lastSegmentAt = now;
   const hadNetworkEvidence = item.methods.includes('network');
   mergeProvenance(tab, item, { methods: [o.method], frameIds: [o.frameId], documentIds: o.documentId ? [o.documentId] : [],
     elementIds: o.elementId && persistedText(`${o.frameId}:${o.elementId}`) ? [`${o.frameId}:${o.elementId}`] : [], firstSeen: now, lastSeen: now });
   const strongerType = !owner && classification && classification.kind !== item.type && !item.methods.includes('manifest') &&
-    (classification.probe || o.method === 'network') && (o.method === 'network' || !hadNetworkEvidence);
+    (item.type === 'unknown' || classification.probe || o.method === 'network') && (o.method === 'network' || !hadNetworkEvidence);
   if (strongerType) { item.type = classification.kind; item.status = classification.status; item.reason = classification.reason; }
   const freshSuccess = o.method === 'network' && o.statusCode !== undefined && o.statusCode >= 200 && o.statusCode < 300;
   const retry = !owner && classification?.probe && freshSuccess && item.status === 'unresolved' && (item.probeAttempts ?? 0) < MAX_PROBE_ATTEMPTS;
@@ -207,7 +238,9 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
       (item.type === 'direct') && (o.method === 'network' || !item.reason?.startsWith('network-'))) {
     item.status = 'confirmed'; item.reason = undefined;
   }
-  if (!owner) for (const key of ['mime', 'bytes', 'title', 'width', 'height', 'duration', 'poster'] as const) {
+  if (!owner && o.audioElement) item.audioElement = true;
+  if (!owner) for (const key of ['filename', 'mime', 'bytes', 'title', 'width', 'height', 'duration', 'poster'] as const) {
+    if (key === 'title' && item.declaredTitle && o.method !== 'adapter') continue;
     if (key === 'mime' && o.method !== 'network' && hadNetworkEvidence) continue;
     const value = o[key];
     if (value !== undefined) {
@@ -216,7 +249,8 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
     }
   }
   tab.media[item.id] = item; tab.updatedAt = now;
-  if (o.frameId === 0 && o.title && persistedText(o.title)) tab.title = o.title;
+  if (o.method === 'adapter' && o.title && persistedText(o.title)) item.declaredTitle = true;
+  if (o.method !== 'adapter' && o.frameId === 0 && o.title && persistedText(o.title)) tab.title = o.title;
   let probe: ProbeJob | undefined = !owner && classification?.probe && (!existing || strongerType || retry) ? { tabId: o.tabId, epoch: tab.epoch, itemId: url, url,
     kind: classification.kind as 'hls' | 'dash', instance: item.instance } : undefined;
   if (owner && item.type === 'hls' && item.childUrls.includes(url) && !rejection?.startsWith('network-http:')) {
@@ -267,7 +301,8 @@ export function applyManifest(s: Snapshot, job: ProbeJob, info: ManifestInfo): S
   let grouped: boolean;
   do {
     grouped = false;
-    for (const other of Object.values(tab.media)) if (other.id !== item.id && ownsUrl(item, other.url)) {
+    for (const other of Object.values(tab.media)) if (other.id !== item.id && (ownsUrl(item, other.url) ||
+        other.redirects?.some(alias => ownsUrl(item, alias)))) {
       mergeProvenance(tab, item, other);
       if (item.type === 'hls' && item.childUrls.includes(other.url)) {
         rememberChild(tab, item, { url: other.url, instance: other.instance, frameIds: other.frameIds,
@@ -293,8 +328,9 @@ export function applyManifest(s: Snapshot, job: ProbeJob, info: ManifestInfo): S
       url: preferred.url, instance: s.revision + 1, status: 'observed', frameIds: [...item.frameIds],
     });
   }
-  item.status = item.protected ? 'unsupported' : 'confirmed';
-  item.reason = item.protected ? 'protected-manifest' : info.truncated ? `variant-limit:${info.truncated}` : undefined;
+  const preview = !target.child && info.previewOnly || item.reason === 'preview-only';
+  item.status = item.protected || preview ? 'unsupported' : 'confirmed';
+  item.reason = item.protected ? 'protected-manifest' : preview ? 'preview-only' : info.truncated ? `variant-limit:${info.truncated}` : undefined;
   if (info.truncated) {
     dropped(tab, info.truncated, 'variant-limit');
   }

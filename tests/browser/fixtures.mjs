@@ -1,3 +1,4 @@
+import { serveDiscovery } from './discovery.mjs';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -44,6 +45,7 @@ export async function startFixtures() {
   const handler = (req, res) => {
     const url = new URL(req.url, 'http://fixture.invalid');
     res.setHeader('Access-Control-Allow-Origin', '*');
+    if (url.pathname.startsWith('/discovery/')) return serveDiscovery(url, res, media.get('mp4'), hlsAssets);
     if (url.pathname === '/frame-never-commits') {
       const timer = setTimeout(() => { if (!res.destroyed) { res.statusCode = 204; res.end(); } }, 5000);
       res.on('close', () => clearTimeout(timer));
@@ -71,6 +73,10 @@ export async function startFixtures() {
       }
       if (hlsAssets.files.has(name)) { res.setHeader('Content-Type', 'video/mp4'); res.end(hlsAssets.files.get(name)); return; }
       res.statusCode = 404; res.end('Order fixture resource unavailable'); return;
+    }
+    if (url.pathname === '/unavailable-master.m3u8') {
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=960x540\nmissing-child.m3u8\n'); return;
     }
     if (url.pathname === '/master-only.m3u8') {
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');

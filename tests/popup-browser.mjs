@@ -8,18 +8,22 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { chromium } from 'playwright-core';
 import { fixtures, scratch } from './download-fixtures.ts';
+import { targets, sleep, until, connectTarget } from './browser/popup-cdp.mjs';
 
 const output = path.resolve('.cache/download-popup', `native-${Date.now()}-${process.pid}`);
 await mkdir(output, { recursive: true });
 if (!existsSync(path.join(scratch, 'mux720/list.m3u8')) || !existsSync(path.join(scratch, 'ts1080/list.m3u8'))) fixtures();
 const report = { started: new Date().toISOString(), output, cases: [], errors: [] };
-const sockets = new Set(), timers = new Set(), targets = new Set();
+const sockets = new Set(), timers = new Set();
 let context, origin, slow = true;
 const server = createServer((req, res) => {
   const url = new URL(req.url, 'http://fixture.test');
   if (url.pathname === '/watch') {
     res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<!doctype html><title>Owned popup fixture</title><video src="/master.m3u8"></video>'); return;
+    res.end('<!doctype html><title>Owned popup fixture</title><video src="/master.m3u8" poster="/cover.png"></video>'); return;
+  }
+  if (url.pathname === '/cover.png') {
+    res.writeHead(200, { 'content-type': 'image/png' }).end(readFileSync('extension/icons/omnigrab-128.png')); return;
   }
   if (url.pathname === '/master.m3u8') {
     res.writeHead(200, { 'content-type': 'application/vnd.apple.mpegurl', 'cache-control': 'no-store' });
@@ -44,36 +48,6 @@ const server = createServer((req, res) => {
 server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 origin = `http://127.0.0.1:${server.address().port}`;
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(fn, predicate, label, timeout = 30000) {
-  const deadline = Date.now() + timeout; let last;
-  while (Date.now() < deadline) { last = await fn(); if (predicate(last)) return last; await sleep(80); }
-  throw Error('Timeout ' + label + ': ' + JSON.stringify(last));
-}
-async function connectTarget(port, url) {
-  const target = await until(async () => (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(target => target.url === url), Boolean, 'DevTools target');
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
-  let id = 0; const pending = new Map(); targets.add(socket);
-  const rejectPending = () => { for (const command of pending.values()) { clearTimeout(command.timer); command.reject(Error('DevTools target closed')); } pending.clear(); };
-  socket.addEventListener('close', () => { rejectPending(); targets.delete(socket); });
-  socket.addEventListener('error', rejectPending);
-  socket.addEventListener('message', event => {
-    const value = JSON.parse(event.data), command = pending.get(value.id); if (!command) return;
-    clearTimeout(command.timer); pending.delete(value.id);
-    value.error ? command.reject(Error(JSON.stringify(value.error))) : command.resolve(value.result);
-  });
-  const send = (method, params = {}) => new Promise((resolve, reject) => {
-    if (socket.readyState !== 1) { reject(Error('DevTools target closed')); return; }
-    const n = ++id;
-    const timer = setTimeout(() => { pending.delete(n); reject(Error('DevTools command timeout: ' + method)); }, 10000);
-    pending.set(n, { resolve, reject, timer }); socket.send(JSON.stringify({ id: n, method, params }));
-  });
-  return { send, close: () => socket.close(), async evaluate(fn, arg) {
-    const result = await send('Runtime.evaluate', { expression: '(' + fn.toString() + ')(' + JSON.stringify(arg) + ')', awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw Error(JSON.stringify(result.exceptionDetails)); return result.result.value;
-  } };
-}
 try {
   const profile = await mkdtemp(path.join(tmpdir(), 'owned-download-popup-')); report.profile = profile;
   // Use native Chrome filename determination with this owned profile's download preferences.
@@ -89,7 +63,11 @@ try {
   const popupUrl = `chrome-extension://${extensionId}/popup/index.html`;
   let popup;
   const openPopup = async () => {
-    const wake = await context.newPage(); await wake.goto(popupUrl); await wake.close(); await page.bringToFront();
+    const wake = await context.newPage();
+    await wake.setViewportSize({ width: 800, height: 600 });
+    await wake.goto(popupUrl);
+    assert.equal(await wake.evaluate(() => document.body.getBoundingClientRect().width), 440, 'wide popup document');
+    await wake.close(); await page.bringToFront();
     const boot = await connectTarget(port, worker.url()); await boot.evaluate(() => chrome.action.openPopup()); boot.close();
     popup = await connectTarget(port, popupUrl);
   };
@@ -101,9 +79,12 @@ try {
   };
   const controls = await until(() => popup.evaluate(() => [...document.querySelectorAll('.primary-media article')].map(article => ({ title: article.querySelector('h3').textContent, options: [...article.querySelectorAll('select option')].map(option => option.textContent), ready: !!article.querySelector('.download-start') }))), rows => rows.some(row => row.ready && row.options.includes('720p') && row.options.includes('1080p')), 'actual controls');
   report.cases.push({ id: 'real-two-quality-action-popup', controls });
+  await until(() => popup.evaluate(() => document.querySelector('.primary-media .preview')?.style.backgroundImage.includes('data:image/png')), Boolean, 'filtered HLS poster', 5000);
+  await capture('00-dusk');
   const chosen = await popup.evaluate(() => {
     const article = [...document.querySelectorAll('.primary-media article')].find(article => article.querySelectorAll('select option').length === 2);
     const quality = article.querySelector('select'); quality.value = [...quality.options].find(option => option.textContent === '720p').value; quality.dispatchEvent(new Event('change', { bubbles: true }));
+    article.querySelector('.rename summary').click();
     const filename = article.querySelector('input'); const defaultFilename = filename.value; filename.value = 'Popup 720 fixture.mp4'; filename.dispatchEvent(new Event('input', { bubbles: true }));
     filename.focus(); filename.setSelectionRange(3, 8, 'backward');
     article.querySelector('.download-start').click(); article.querySelector('.download-start')?.click();
@@ -128,13 +109,18 @@ try {
   assert.equal(focus.active, true); assert.equal(focus.value, 'Keep my caret.mp4'); assert.equal(focus.start, 3); assert.equal(focus.end, 8); assert.equal(focus.direction, 'backward'); assert.equal(focus.quality, '720p');
   await sleep(800);
   const widthScreenshot = await capture('00-width-check');
-  const dimensions = await popup.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth, body: document.body.getBoundingClientRect().width, overflow: [...document.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right,text:e.textContent?.slice(0,100)})) }));
+  const dimensions = await popup.evaluate(() => ({ viewport: innerWidth, client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth, body: document.body.getBoundingClientRect().width, overflow: [...document.querySelectorAll('*')].filter(e => e.getBoundingClientRect().right > document.documentElement.clientWidth).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right,text:e.textContent?.slice(0,100)})) }));
   report.widthEvidence = { dimensions, screenshot: widthScreenshot };
-  assert.equal(dimensions.body, 440); assert.ok(dimensions.scroll <= dimensions.client, JSON.stringify(dimensions)); assert.equal(dimensions.overflow.length, 0, JSON.stringify(dimensions));
+  // Newer Chromium can constrain the native surface below the 440px design width.
+  assert.ok(dimensions.viewport >= 320);
+  assert.equal(dimensions.body, Math.min(440, dimensions.viewport));
+  assert.ok(dimensions.scroll <= dimensions.client, JSON.stringify(dimensions)); assert.equal(dimensions.overflow.length, 0, JSON.stringify(dimensions));
   report.cases.push({ id: '720p-user-action-dedup-and-storage-focus-caret', job: streaming.jobs[0], jobFocus, focus, dimensions, screenshot: await capture('01-controls-progress') });
   await popup.evaluate(() => { setTimeout(() => window.close(), 50); return true; }); await sleep(150); popup.close();
   await openPopup();
   const reopened = await until(() => popup.evaluate(id => { const job = document.querySelector(`[data-job-id="${id}"]`); return job && { text: job.textContent, phase: job.querySelector('.job-phase').textContent }; }, firstId), job => job?.phase === 'Processing media', 'current job after popup reopening');
+  assert.equal(await popup.evaluate(() => document.querySelector('.download-jobs').open), false);
+  await popup.evaluate(() => document.querySelector('.download-jobs > summary').click());
   await popup.evaluate(id => document.querySelector(`[data-job-id="${id}"]`).scrollIntoView(), firstId);
   report.cases.push({ id: 'close-reopen-current-job', reopened, screenshot: await capture('02-reopened') });
   await popup.evaluate(id => document.querySelector(`[data-job-id="${id}"] .download-cancel`).click(), firstId);
@@ -164,7 +150,9 @@ try {
       if (reopen) {
         await popup.evaluate(() => { setTimeout(() => window.close(), 50); return true; }); await sleep(150); popup.close();
         await openPopup();
-        await until(() => popup.evaluate(() => !!document.querySelector('.download-controls select option')), Boolean, 'repeat controls after reopen');
+        await until(() => popup.evaluate(id => !!document.querySelector('.download-controls select option') &&
+          document.querySelector('[data-job-id="' + id + '"]')?.textContent.includes('Saved by Chrome'), previous.id),
+        Boolean, 'repeat controls and previous settled job after reopen');
       }
       const before = await snapshot();
       const buttonState = await popup.evaluate(() => {

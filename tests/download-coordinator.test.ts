@@ -107,7 +107,39 @@ test('quota failure is durable and actionable after physical cleanup, with no br
  f.hosts.set(j.id,{jobId:j.id,phase:'failed',started:true,error:'download-storage-quota-exceeded'});
  await f.coordinator.reconcile();const failed=(await f.store.read()).jobs[0]!;
  assert.equal(failed.phase,'failed');assert.equal(failed.failure?.code,'download-storage-quota-exceeded');assert.match(failed.failure!.message,/Free space and retry/);
+ assert.equal(failed.failure?.stage,'storage');
  assert.equal(failed.attachment,undefined);assert.equal(failed.tempFile,undefined);assert.equal(f.downloads.length,0);
+});
+
+test('failure and final progress commit together even if the last processing update was never polled',async()=>{
+ const f=fixture();await f.coordinator.start(request());await f.coordinator.reconcile();
+ const id=f.starts[0];
+ const progress={phase:'processing' as const,inputBytes:12345,outputBytes:9876,seconds:6,duration:10,estimatedMediaBytes:21000};
+ f.hosts.set(id,{jobId:id,phase:'failed',started:true,error:'download-media-http-410',stage:'media',progress});
+ const result=await f.create().reconcile();
+ assert.equal(result.ok,true);
+ const failed=result.jobs[0];
+ assert.equal(failed.id,id);
+ assert.equal(failed.phase,'failed');
+ assert.deepEqual(failed.progress,progress);
+ assert.equal(failed.failure?.stage,'media');
+ assert.equal(failed.failure?.httpStatus,410);
+ assert.match(failed.failure!.message,/HTTP 410/);
+ assert.equal(failed.tempFile,undefined);
+ const restored=fixture(await f.store.read());assert.deepEqual((await restored.store.read()).jobs[0],failed);
+});
+
+test('playlist transport failures retain their stage and arbitrary host errors are redacted before persistence',async()=>{
+ for (const error of ['download-timeout','request failed: https://media.test/master.m3u8?private']) {
+  const f=fixture();await f.coordinator.start(request());await f.coordinator.reconcile();
+  const id=f.starts[0];
+  f.hosts.set(id,{jobId:id,phase:'failed',started:true,error,stage:'playlist'});
+  const result=await f.coordinator.reconcile();assert.equal(result.ok,true);
+  const failure=result.jobs[0].failure!;
+  assert.equal(failure.stage,'playlist');
+  assert.equal(failure.code,error==='download-timeout'?error:'download-processing-failed');
+  assert.doesNotMatch(JSON.stringify(failure),/private|https:/);
+ }
 });
 
 function historyJob(id: string, phase: DownloadJob['phase'], overrides: Partial<DownloadSelection> = {}): DownloadJob {

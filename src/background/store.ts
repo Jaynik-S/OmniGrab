@@ -1,5 +1,5 @@
-import type { Snapshot } from '../core/model.ts';
-import { emptySnapshot, MAX_ITEMS } from '../core/reducer.ts';
+import type { Observation, ProbeJob, Snapshot } from '../core/model.ts';
+import { emptySnapshot, ingest, MAX_ITEMS, navigate } from '../core/reducer.ts';
 import { MAX_SEGMENT_PATTERNS, validSegmentPattern } from '../core/segments.ts';
 import { MAX_CHILD_MANIFESTS, persistedText } from '../core/limits.ts';
 
@@ -35,12 +35,14 @@ function validMedia(value: unknown, key: string): boolean {
   if (!list(value.methods, 100, method => ['network', 'dom', 'resource', 'manifest', 'adapter'].includes(String(method))) ||
       !list(value.frameIds, 100, natural) || !list(value.documentIds, 100, text) || !list(value.elementIds, 100, text) ||
       !list(value.variants, 20, validVariant) || !list(value.childUrls, 10_000, text) || !list(value.segmentUrls, 10_000, text)) return false;
+  if (!optional(value.redirects, urls => list(urls, 16, text)) || !optional(value.filename, text) ||
+      !optional(value.declaredTitle, flag => typeof flag === 'boolean') || !optional(value.audioElement, flag => typeof flag === 'boolean')) return false;
   if (!optional(value.segmentPatterns, patterns => Array.isArray(patterns) && list(Array.from(patterns), MAX_SEGMENT_PATTERNS, validSegmentPattern))) return false;
   if (!optional(value.childManifests, children => list(children, MAX_CHILD_MANIFESTS, child => record(child) && text(child.url) &&
       optional(child.instance, natural) && optional(child.probeAttempts, natural) && ['observed', 'probing', 'confirmed', 'unresolved'].includes(String(child.status)) &&
       list(child.frameIds, 100, natural) && optional(child.reason, text)))) return false;
   for (const name of ['mime', 'title', 'poster', 'reason']) if (!optional(value[name], text)) return false;
-  for (const name of ['bytes', 'width', 'height', 'duration']) if (!optional(value[name], finite)) return false;
+  for (const name of ['bytes', 'width', 'height', 'duration', 'lastSegmentAt']) if (!optional(value[name], finite)) return false;
   return optional(value.protected, flag => typeof flag === 'boolean') && optional(value.live, flag => typeof flag === 'boolean');
 }
 
@@ -86,12 +88,43 @@ export class DetectionStore {
     return structuredClone(this.state);
   }
 
+  /** Read the generation in request order without copying media or segment lists. */
+  async requestContext(tabId: number, frameId: number) {
+    await this.tail;
+    const tab = this.state.tabs[tabId];
+    if (tab) return { epoch: tab.epoch, pageUrl: tab.url, documentId: tab.documents[frameId] };
+  }
+
+  /** A single ordered path for both collectors. Only successful commits release probe jobs. */
+  async observe(batch: Observation[], current: () => boolean, initialPage?: string): Promise<ProbeJob[]> {
+    const jobs: ProbeJob[] = [];
+    await this.commit(state => {
+      if (!current()) return state;
+      for (const o of batch) {
+        if (!state.tabs[o.tabId] && initialPage !== undefined)
+          state = navigate(state, o.tabId, initialPage, o.observedAt ?? Date.now(), o.frameId === 0 ? o.documentId : undefined);
+        const result = ingest(state, o);
+        state = result.state;
+        if (result.probe) jobs.push(result.probe);
+      }
+      return state;
+    });
+    return current() ? jobs : [];
+  }
+
   dispatch(transition: (snapshot: Snapshot) => Snapshot): Promise<Snapshot> {
-    const result = this.tail.then(async () => {
-      const input = structuredClone(this.state);
+    return this.commit(state => {
+      const input = structuredClone(state);
       const next = transition(input);
-      if (next === input) return structuredClone(this.state);
-      const committed = structuredClone(next);
+      return next === input ? state : structuredClone(next);
+    }).then(state => structuredClone(state));
+  }
+
+  // Only private, immutable reducers see the committed object. Public callbacks and persistence get copies.
+  private commit(transition: (snapshot: Snapshot) => Snapshot): Promise<Snapshot> {
+    const result = this.tail.then(async () => {
+      const committed = transition(this.state);
+      if (committed === this.state) return this.state;
       try {
         if (!validSnapshot(committed)) throw new Error('Invalid detection transition');
         await this.persistence.save(structuredClone(committed));
@@ -101,7 +134,7 @@ export class DetectionStore {
       }
       this.state = committed;
       this.error = undefined;
-      return structuredClone(committed);
+      return committed;
     });
     // The caller sees its rejection; subsequent events still have a usable queue.
     this.tail = result.then(() => {}, () => {});

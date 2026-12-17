@@ -1,3 +1,5 @@
+import { renderPreviews } from './previews.ts';
+import { audioOnly } from '../core/classify.ts';
 import type { MediaItem, TabState, Variant } from '../core/model.ts';
 import { downloadView } from './download-view.ts';
 import type { DownloadViewOptions } from './download-view.ts';
@@ -39,24 +41,44 @@ function variantText(variant: Variant): string {
     variant.url ?? variant.representationId ?? variant.id].filter(Boolean).join(' · ');
 }
 
-function renderItem(document: Document, item: MediaItem, title: string | undefined, copy: (url: string) => void, controls?: HTMLElement): HTMLElement {
+function renderItem(document: Document, item: MediaItem, tab: TabState | undefined, copy: (url: string) => void, controls?: HTMLElement): HTMLElement {
   const article = node(document, 'article', undefined, 'media');
   article.dataset.sourceKey = item.id;
   const heading = node(document, 'div', undefined, 'row');
-  const protocol = item.type === 'hls' || item.type === 'dash' ? item.type.toUpperCase() : item.type === 'blob' ? 'Local blob' : item.type;
-  heading.append(node(document, 'h3', item.title || title || 'Media source'), node(document, 'span', `${protocol} · ${item.status}`, 'status'));
+  const protocol = item.type === 'hls' || item.type === 'dash' ? item.type.toUpperCase() : item.type === 'blob' ? 'Local blob' : item.type === 'unknown' ? 'Page declaration' : item.type;
+  const video = confirmedRemote(item) && !audioOnly(item);
+  const name = item.filename || item.title || tab?.title || 'Media source';
+  const description = node(document, 'div', undefined, 'description');
+  const title = node(document, 'h3', name);
+  title.title = name;
+  description.append(title);
+  const source = node(document, 'details', undefined, 'source-details');
+  source.append(node(document, 'summary', 'Source details'), node(document, 'p', item.url, 'url'));
+  if (video) {
+    const preview = node(document, 'div', undefined, 'preview');
+    preview.setAttribute('aria-hidden', 'true');
+    heading.append(preview);
+    let host = '';
+    try { host = new URL(tab?.url || item.url).hostname.replace(/^www\./, ''); } catch { /* No page host. */ }
+    const format = controls?.querySelector('.download-start') ? 'MP4' : protocol;
+    const duration = item.live ? 'Live' : item.duration !== undefined ? durationText(item.duration) : undefined;
+    description.append(node(document, 'p', [host, duration, format].filter(Boolean).join(' · '), 'media-metadata'));
+  } else {
+    description.append(node(document, 'p', `${protocol} · ${item.status}`, 'media-metadata'));
+  }
+  heading.append(description);
   article.append(heading);
   const details = metadata(item);
-  if (details) article.append(node(document, 'p', details, 'media-metadata'));
+  if (details) (video ? source : article).append(node(document, 'p', details, 'muted'));
   const qualities = [...new Set(item.variants.filter(variant => variant.kind !== 'audio' && variant.kind !== 'subtitles')
     .map(variant => variant.height).filter((height): height is number => height !== undefined && Number.isFinite(height) && height > 0))]
     .sort((a, b) => b - a);
-  if (qualities.length) article.append(node(document, 'p', `Qualities: ${qualities.map(height => `${height}p`).join(' · ')}`, 'qualities'));
+  if (qualities.length) source.append(node(document, 'p', `Qualities: ${qualities.map(height => `${height}p`).join(' · ')}`, 'qualities'));
   if (item.reason) article.append(node(document, 'p', item.reason, 'error'));
 
-  if (controls) article.append(controls);
-  const source = node(document, 'details', undefined, 'source-details');
-  source.append(node(document, 'summary', 'Source details'), node(document, 'p', item.url, 'url'));
+  if (controls?.querySelector('.download-start')) {
+    source.append(node(document, 'p', item.type === 'direct' ? 'Output: MP4 · Original file' : 'Output: MP4 · Original video and audio', 'output'));
+  }
   source.append(node(document, 'p', `Source protocol: ${protocol}`, 'muted'));
   if (item.mime) source.append(node(document, 'p', `Response MIME: ${item.mime}`, 'muted'));
   if (item.bytes !== undefined) source.append(node(document, 'p', `Observed response bytes: ${item.bytes.toLocaleString()}`, 'muted'));
@@ -76,7 +98,10 @@ function renderItem(document: Document, item: MediaItem, title: string | undefin
     variants.append(list);
     source.append(variants);
   }
-  article.append(source);
+  if (controls) article.append(controls);
+  const rename = controls?.querySelector('.rename');
+  if (rename) rename.before(source);
+  else article.append(source);
   return article;
 }
 
@@ -99,9 +124,11 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     try { host = new URL(tab.url).hostname || tab.url; } catch { /* Keep nonstandard tab URLs readable. */ }
     context.append(node(document, 'p', host, 'url'));
   }
-  target.append(context);
+
   const items = Object.values(tab?.media ?? {}).sort((a, b) => b.lastSeen - a.lastSeen);
-  const primary = items.filter(confirmedRemote);
+  const confirmed = items.filter(confirmedRemote);
+  const primary = confirmed.filter(item => !audioOnly(item));
+  const audio = confirmed.filter(audioOnly);
   const secondary = items.filter(item => !confirmedRemote(item));
   if (!items.length) {
     const empty = node(document, 'section', undefined, 'empty');
@@ -110,16 +137,18 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     empty.append(mascot, node(document, 'h2', 'Ready when you press play'),
       node(document, 'p', 'Start a video on this page, then use Rescan to look for a source to save.'));
     target.append(empty);
-  } else if (!primary.length) {
+  } else if (!confirmed.length) {
     target.append(node(document, 'p', 'No confirmed remote source yet. Inspect the evidence below or rescan after playback starts.', 'empty'));
   }
-  if (primary.length) {
-    const section = node(document, 'section', undefined, 'primary-media');
-    section.setAttribute('aria-label', 'Confirmed remote media');
-    const label = node(document, 'h2', 'Videos found');
-    label.append(node(document, 'span', String(primary.length), 'source-count'));
+  for (const group of [primary, audio]) {
+    if (!group.length) continue;
+    const video = group === primary;
+    const section = node(document, 'section', undefined, video ? 'primary-media' : 'audio-media');
+    section.setAttribute('aria-label', video ? 'Confirmed remote media' : 'Confirmed audio');
+    const label = node(document, 'h2', video ? 'Videos found' : 'Audio found');
+    label.append(node(document, 'span', String(group.length), 'source-count'));
     section.append(label);
-    for (const item of primary) section.append(renderItem(document, item, tab?.title, copy, tab && view?.source(item, tab)));
+    for (const item of group) section.append(renderItem(document, item, tab, copy, video && tab ? view?.source(item, tab) : undefined));
     target.append(section);
   }
   if (secondary.length) {
@@ -127,17 +156,20 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     evidence.append(node(document, 'summary', `Local and unconfirmed evidence (${secondary.length})`));
     // A failed manifest is the main outcome until a remote source is confirmed.
     if (!primary.length && secondary.some(item => (item.type === 'hls' || item.type === 'dash') && item.status === 'unresolved')) evidence.setAttribute('open', '');
-    for (const item of secondary) evidence.append(renderItem(document, item, tab?.title, copy, tab && view?.source(item, tab)));
+    for (const item of secondary) evidence.append(renderItem(document, item, tab, copy, tab && view?.source(item, tab)));
     target.append(evidence);
   }
-  if (view) target.append(view.jobs(tab));
+  if (view && downloads?.jobs.length) target.append(view.jobs(tab));
   const diagnostics = node(document, 'details', undefined, 'diagnostics');
-  diagnostics.append(node(document, 'summary', 'Diagnostics'));
+  diagnostics.append(node(document, 'summary', 'Diagnostics'), context);
   diagnostics.append(node(document, 'p', `Revision ${response.revision}${tab ? ` · Tab ${tab.id} · Generation ${tab.epoch}` : ''}`, 'muted'));
   if (tab?.url) diagnostics.append(node(document, 'p', tab.url, 'url'));
   diagnostics.append(node(document, 'p', `${items.length} sources · ${tab?.dropped ?? 0} observations/items dropped by retention limits`));
   for (const error of tab?.errors ?? []) diagnostics.append(node(document, 'p', error, 'error'));
-  if (!tab?.errors.length) diagnostics.append(node(document, 'p', 'No recorded errors. Browser permissions, closed shadow roots and unexposed media buffers may limit discovery.', 'muted'));
+  if (!tab?.errors.length) diagnostics.append(node(document, 'p', 'No discovery errors recorded. Browser permissions, closed shadow roots and unexposed media buffers may limit discovery.', 'muted'));
+  const failed = downloads?.jobs.filter(job => job.phase === 'failed').length;
+  if (failed) diagnostics.append(node(document, 'p',
+    `${failed} failed download${failed === 1 ? '' : 's'} in history. See Download details for the cause.`, 'error'));
   target.append(diagnostics);
   for (const [index, detail] of [...target.querySelectorAll('details')].entries()) {
     const owner = detail.closest<HTMLElement>('.media')?.dataset.sourceKey ?? detail.closest<HTMLElement>('.download-job')?.dataset.jobId ?? '';
@@ -152,4 +184,5 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     }
   }
   document.documentElement.scrollTop = scrollTop;
+  renderPreviews(target, tab, primary.length === 1);
 }

@@ -163,14 +163,34 @@ test('rejects stale document, unauthorized grants, failed fallback and replayed 
 
 test('physical abort retains slots until real fetch/body settlement and bounds concurrent sockets', async () => {
   let active = 0, maximum = 0, closed = 0;
-  const server = createServer((_q, r) => { active++; maximum = Math.max(maximum, active); r.writeHead(200, { 'content-length': '1000000' }); r.flushHeaders(); r.write(new Uint8Array(1024)); r.on('close', () => { active--; closed++; }); });
+  let opened!: () => void, finished!: () => void;
+  const started = new Promise<void>(resolve => { opened = resolve; });
+  const settled = new Promise<void>(resolve => { finished = resolve; });
+  const server = createServer((_q, r) => {
+    active++;
+    maximum = Math.max(maximum, active);
+    r.writeHead(200, { 'content-length': '1000000' });
+    r.flushHeaders(); r.write(new Uint8Array(1024));
+    if (active === 4) opened();
+    r.on('close', () => { active--; if (++closed === 4) finished(); });
+  });
+  async function waitForSockets(event: Promise<void>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([event, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting for four transport sockets')), 3000);
+      })]);
+    } finally { clearTimeout(timer); }
+  }
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address() as { port: number }; const url = `http://127.0.0.1:${address.port}/x`;
   const t = createDownloadTransport({ jobId: 'abort', selection: { ...selection, sourceUrl: url }, validateDocument: async () => true, idleMs: 1000, requestMs: 3000 });
   try {
     const promises = Array.from({ length: 8 }, () => t.fetch(url).then(async r => { await r.arrayBuffer(); }).catch(() => {}));
-    await new Promise(resolve => setTimeout(resolve, 100)); await t.abort(); await Promise.all(promises);
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await waitForSockets(started);
+    await t.abort();
+    await Promise.all(promises);
+    await waitForSockets(settled);
     assert.ok(maximum <= 4); assert.ok(t.metrics.maximumActive <= 4); assert.equal(active, 0); assert.equal(closed, 4);
     assert.equal(t.metrics.active, 0); assert.equal(t.metrics.queuedBytes, 0);
   } finally { await t.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }

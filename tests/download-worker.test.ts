@@ -66,12 +66,12 @@ test('worker progress disposal cancels pending publication without flushing it',
  t.mock.timers.tick(100); assert.deepEqual(sent, [packet(1)]);
 });
 
-for (const terminal of ['complete', 'failed']) {
- test(`dedicated worker publishes newest counters before its actual ${terminal} message`, async t => {
+for (const direct of [false, true]) for (const terminal of ['complete', 'failed']) {
+ test(`dedicated worker publishes newest ${direct?'direct':'remux'} counters before its actual ${terminal} message`, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1000 });
   const saved = ['self', 'navigator'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
   const fixtureKey = Symbol.for('download-worker-remux-fixture');
-  const globals = globalThis as typeof globalThis & { [fixtureKey]?: (_plan: unknown, options: RemuxOptions) => Promise<unknown> };
+  const globals = globalThis as typeof globalThis & { [fixtureKey]?: (_plan: unknown, options: RemuxOptions, getFile?:()=>Promise<Blob>) => Promise<unknown> };
   const messages: Array<{ type: string; progress?: RemuxProgress }> = [];
   let finish!: () => void;
   const finished = new Promise<void>(resolve => { finish = resolve; });
@@ -79,29 +79,33 @@ for (const terminal of ['complete', 'failed']) {
    messages.push(message); if (message.type === terminal) finish();
   } };
   // Replace only the expensive media engine. Worker lifecycle and OPFS setup remain real.
-  globals[fixtureKey] = async (_plan, options) => {
+  globals[fixtureKey] = async (_plan, options, getFile) => {
+   assert.equal(!!getFile,direct);
+   if(getFile)assert.equal((await getFile()).size,5000);
    options.onProgress!(packet(1)); options.onProgress!(packet(1000, 5000, 7.25));
-   if (terminal === 'failed') throw new Error('download-media-read-failed');
+   if (terminal === 'failed') throw new Error(direct?'https://private.test/video.mp4?token=secret':'download-media-read-failed');
    return { bytes: 5000, duration: 7.25, video: { codec: 'avc', width: 1280, height: 720 }, audio: { codec: 'aac', channels: 2, sampleRate: 48000 } };
   };
   const hooks = registerHooks({ load(url, context, nextLoad) {
+   if (url === new URL('../src/downloads/direct.ts', import.meta.url).href) return { format: 'module', shortCircuit: true,
+    source: "export async function copyDirectMp4(...args) { return globalThis[Symbol.for('download-worker-remux-fixture')](...args); }" };
    if (url === new URL('../src/downloads/remux.ts', import.meta.url).href) return { format: 'module', shortCircuit: true,
     source: "export async function remuxToMp4(...args) { return globalThis[Symbol.for('download-worker-remux-fixture')](...args); }" };
    return nextLoad(url, context);
   } });
   Object.defineProperty(globalThis, 'self', { configurable: true, value: scope });
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { storage: { async getDirectory() {
-   return { async getDirectoryHandle() { return { async getFileHandle() { return { async createSyncAccessHandle() {
+   return { async getDirectoryHandle() { return { async getFileHandle() { return { async getFile(){return new Blob([new Uint8Array(5000)]);}, async createSyncAccessHandle() {
     return { truncate() {}, close() {} };
    } }; } }; } };
   } } } });
   try {
-   await import(new URL(`../src/downloads/worker.ts?progress-test=${terminal}`, import.meta.url).href);
-   scope.onmessage!({ data: { type: 'run', tempFile: 'fixture.mp4', plan: {} } });
+   await import(new URL(`../src/downloads/worker.ts?progress-test=${terminal}&direct=${direct}`, import.meta.url).href);
+   scope.onmessage!({ data: { type: 'run', tempFile: 'fixture.mp4', plan: {selection:direct?{direct:{}}:{}} } });
    await finished;
    assert.deepEqual(messages.map(message => message.type), ['progress', 'progress', terminal]);
    assert.deepEqual(messages[1].progress, packet(1000, 5000, 7.25));
-   if(terminal==='failed')assert.equal((messages.at(-1) as unknown as {error:string}).error,'download-media-read-failed');
+   if(terminal==='failed')assert.equal((messages.at(-1) as unknown as {error:string}).error,direct?'download-direct-failed':'download-media-read-failed');
    t.mock.timers.tick(1000);
    assert.equal(messages.filter(message => message.type === 'progress').length, 2);
   } finally {

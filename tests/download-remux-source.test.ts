@@ -605,3 +605,98 @@ for(const route of ['direct','page'] as const)test(`actual ${route} binary trans
   assert.equal(transport.metrics.quarantined,0);assert.ok(transport.metrics.maximumActive<=1);
  }finally{source.dispose();await source.settled();await transport.dispose();}
 });
+
+test('an exhausted server error retains its final safe HTTP status', async () => {
+  const url = base + 'unavailable.bin';
+  let attempts = 0;
+  const source = new RemuxSourceAdapter(plan([{url}]), async () => {
+    attempts++;
+    return new Response(null, {status:attempts === 3 ? 503 : 502});
+  }, new AbortController().signal, () => {}, {prefetch:false});
+  try {
+    await assert.rejects(read(source,url), {message:'download-media-http-503'});
+    assert.equal(attempts,3);
+  } finally { source.dispose(); await source.settled(); }
+});
+
+test('packet reads span windows without building a response for every cached sample or granting holes', async () => {
+  const url = base + 'ranges.bin';
+  const ranges = [{url,range:{start:4,end:19}}, {url,range:{start:24,end:31}}];
+  const { RemuxReadCache } = await import('../src/downloads/remux-read-cache.ts');
+  const cache = new RemuxReadCache(plan(ranges), async (_url, init) => {
+    const [a,b] = new Headers(init?.headers).get('Range')!.slice(6).split('-').map(Number);
+    return new Response(Uint8Array.from({length:b-a+1},(_,i)=>a+i),{status:206,
+      headers:{'Content-Range':`bytes ${a}-${b}/32`,'Content-Length':String(b-a+1)}});
+  }, new AbortController().signal,()=>{},{prefetch:false,readWindowBytes:8});
+  try {
+    const source=cache.reader(url);
+    assert.equal(await source.getSize(),32);
+    const sample=await source.read(6,17);
+    assert.deepEqual([...sample],[6,7,8,9,10,11,12,13,14,15,16]);
+    assert.equal(sample.buffer.byteLength,11);
+    sample.fill(0);
+    assert.deepEqual([...await source.read(6,9)],[6,7,8]);
+    await assert.rejects(source.read(18,26),/outside/);
+    await assert.rejects(source.read(0,5),/outside/);
+    assert.equal(cache.metrics.requests,3);
+  } finally {cache.dispose();await cache.settled();}
+});
+
+test('a complete chunked 200 response can supply an unrestricted segment through transport in one GET', async () => {
+  const url = base + 'chunked.m4s';
+  let requests = 0;
+  const transport = createDownloadTransport({jobId:'chunked', selection:pageSelection, validateDocument:async()=>true,
+    fetcher:async () => {
+      requests++;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(Uint8Array.of(1,2,3)); controller.enqueue(Uint8Array.of(4,5)); controller.close();
+        }
+      }));
+    }});
+  transport.grantResources([{url}]);
+  const source = new RemuxSourceAdapter(plan([{url}]),transport.fetch,new AbortController().signal,()=>{},{readWindowBytes:4});
+  try {
+    const first = await read(source,url,0,3);
+    assert.equal(first.response.headers.get('Content-Range'),'bytes 0-3/5');
+    assert.deepEqual([...(await read(source,url,4,4)).bytes],[5]);
+    assert.equal(requests,1);
+    assert.equal(source.metrics.cachedBytes,5);
+  } finally { source.dispose(); await source.settled(); await transport.dispose(); }
+});
+
+test('reads of the same object cannot combine different lengths, ETags or modification times', async () => {
+  const url = base + 'versioned.m4s';
+  for (const change of ['size','etag','modified','dropped']) {
+    const { RemuxReadCache } = await import('../src/downloads/remux-read-cache.ts');
+    const cache = new RemuxReadCache(plan([{url}]), async (_url, init) => {
+      const second = new Headers(init?.headers).get('Range') === 'bytes=8-15';
+      const total = second && change === 'size' ? 24 : 16;
+      const headers = new Headers({'Content-Range': `bytes ${second ? '8-15' : '0-7'}/${total}`});
+      if (change==='modified') headers.set('Last-Modified',second?'Tue, 15 Dec 2026 00:00:00 GMT':'Mon, 14 Dec 2026 00:00:00 GMT');
+      else if (!second || change!=='dropped') headers.set('ETag',second && change==='etag'?'"v2"':'"v1"');
+      return new Response(new Uint8Array(8), {status:206,headers});
+    },new AbortController().signal,()=>{},{prefetch:false,readWindowBytes:8});
+    try {
+      const source=cache.reader(url);
+      assert.equal(await source.getSize(),16);
+      await assert.rejects(source.read(0,16), {message:'download-media-changed'},change);
+    } finally {cache.dispose();await cache.settled();}
+  }
+});
+
+test('a failed foreground window does not multiply retries across speculative fragments', async () => {
+  const urls = ['current','second','third'].map(name=>base+name+'.m4s');
+  const requests: string[] = [];
+  const source=new RemuxSourceAdapter(plan(urls.map(url=>({url}))), async input=>{
+    requests.push(String(input));
+    return new Response(new ReadableStream({pull(stream){stream.error(new TypeError('connection dropped'));}}),
+      {status:206,headers:{'Content-Range':'bytes 0-15/16','Content-Length':'16'}});
+  },new AbortController().signal,()=>{},{readWindowBytes:16});
+  try {
+    await assert.rejects(read(source,urls[0]),/download-media-read-failed/);
+    await source.settled();
+    assert.deepEqual(urls.map(url=>requests.filter(request=>request===url).length),[3,1,1]);
+    assert.equal(source.metrics.active,0);
+  } finally {source.dispose();await source.settled();}
+});

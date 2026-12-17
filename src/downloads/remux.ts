@@ -3,6 +3,7 @@ import {
 } from 'mediabunny';
 import { RemuxSourceAdapter } from './remux-source.ts';
 import { prepareSegmentValidation } from './remux-validation.ts';
+import { normalizeMovieTiming } from './mp4-timing.ts';
 import type { DownloadPlan, RemuxProgress, RemuxResult, ResourceFetch, SeekableOutput } from './model.ts';
 
 export interface RemuxOptions {
@@ -43,10 +44,13 @@ export async function remuxToMp4(plan: DownloadPlan, options: RemuxOptions): Pro
     if (plan.selection.width !== undefined && width !== plan.selection.width || plan.selection.height !== undefined && height !== plan.selection.height)
       throw new Error('Selected video dimensions do not match the media');
     if (!width || !height || !audioConfig.numberOfChannels || !audioConfig.sampleRate) throw new Error('Invalid video/audio configuration');
-    await prepareSegmentValidation(plan, sources, video, audio);
+    const videoLead = await prepareSegmentValidation(plan, sources, video, audio);
     const videoSource = new EncodedVideoPacketSource(videoCodec);
     const audioSource = new EncodedAudioPacketSource(audioCodec);
-    muxer = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(new WritableStream({
+    let moviePatch: { data: Uint8Array; position: number } | undefined;
+    muxer = new Output({ format: new Mp4OutputFormat({ fastStart: false, onMoov(data, position) {
+      if (normalizeMovieTiming(data)) moviePatch = { data, position };
+    } }), target: new StreamTarget(new WritableStream({
       async write(chunk) {
         check(); await disk.write(chunk.data, chunk.position); check();
         outputBytes = Math.max(outputBytes, chunk.position + chunk.data.byteLength);
@@ -62,13 +66,16 @@ export async function remuxToMp4(plan: DownloadPlan, options: RemuxOptions): Pro
     while (v || a) {
       check();
       // Keep only one packet from each track. Each sink advances in decode order, even for B frames.
-      const takeVideo = v && (!a || v.timestamp <= a.timestamp);
+      const takeVideo = v && (!a || v.timestamp + videoLead <= a.timestamp);
       const packet = takeVideo ? v! : a!;
       if (!Number.isFinite(packet.timestamp) || !Number.isFinite(packet.duration) || packet.duration <= 0 || !packet.data.length)
         throw new Error('Invalid or truncated media packet');
-      start = Math.min(start, packet.timestamp); finish = Math.max(finish, packet.timestamp + packet.duration);
+      const timestamp = packet.timestamp + (takeVideo ? videoLead : 0);
+      start = Math.min(start, timestamp); finish = Math.max(finish, timestamp + packet.duration);
       if (takeVideo) {
-        await videoSource.add(packet, firstVideo ? { decoderConfig: videoConfig } : undefined);
+        // Advance the sink with the original packet. Only the muxer sees the
+        // adjusted presentation time. clone shares the encoded payload.
+        await videoSource.add(videoLead ? packet.clone({ timestamp }) : packet, firstVideo ? { decoderConfig: videoConfig } : undefined);
         videoPacketDuration = Math.max(videoPacketDuration, packet.duration);
         firstVideo = false; videoDuration += packet.duration; v = await videoSink.getNextPacket(packet);
       } else {
@@ -85,7 +92,11 @@ export async function remuxToMp4(plan: DownloadPlan, options: RemuxOptions): Pro
       (videoDuration + videoPacketDuration + 0.001 < plan.duration || audioDuration + audioPacketDuration + 0.001 < plan.duration))
       throw new Error('Truncated video or audio track');
     videoSource.close(); audioSource.close(); progress('finalizing');
-    await muxer.finalize(); check(); await disk.flush();
+    await muxer.finalize(); check();
+    // The muxer has drained its last write. Replace only the same-sized
+    // movie metadata, leaving media bytes and all chunk locations intact.
+    if (moviePatch) await disk.write(moviePatch.data, moviePatch.position);
+    check(); await disk.flush();
     completed = true; progress('finalizing');
     return { bytes: outputBytes, duration: finish - start, video: { codec: videoCodec, width, height },
       audio: { codec: audioCodec, channels: audioConfig.numberOfChannels, sampleRate: audioConfig.sampleRate } };

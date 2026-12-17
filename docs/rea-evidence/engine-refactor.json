@@ -1,0 +1,772 @@
+{
+  "scope": "Both extensions loaded together. The oracle is the intended source set for each fixture. See ENGINE_REASSESSMENT.md for scoring and limits.",
+  "environment": {
+    "browser": "159.0.8154.6",
+    "reference": {
+      "id": "lmjnegcaeklhafolokijcfjliaokphfk",
+      "version": "10.7.9.2"
+    },
+    "version": "0.1.0",
+    "revision": "5f1de2b093e82db6def869d15e7249403a112a6c",
+    "bundles": {
+      "background.js": "a2be6a2ffc8a9048763b9a9c8a9895ed3782a32a93ab7fe9b7d79bcc2fb1a59c",
+      "content.js": "7490abfa021ff952f58e5c0b8aae6e14e0377084be3f67b0390c82893819d70e",
+      "popup/index.js": "2cbb276b33c9b98ea7baf5b3b05874c8a4c1c28d67a8e78f4c975af3652e9e07",
+      "popup/index.html": "7152c06f889731b7a0d8bb093e0c6f8ca7c91bbda9948b857a2891e13901a2d5",
+      "popup/style.css": "5fa408cb560709deab6e63e7eb95094edf5282ad216bdd6ad9176b210cfcb519",
+      "manifest.json": "8d786a22feb655d39817909627c5a326cc8e7379979b10c1cc456ec5f4478e5d"
+    }
+  },
+  "runs": [
+    {
+      "key": "players",
+      "startedAt": "2026-12-14T21:02:20.897Z",
+      "windowMs": 4200,
+      "lifecycle": {
+        "stopped": true,
+        "restored": true,
+        "navigation": true,
+        "frame": true,
+        "abortedFrame": "pass",
+        "concurrentTabs": true,
+        "staleCompletionRejected": true,
+        "popupUpdated": true
+      },
+      "cases": [
+        {
+          "id": "direct-mp4",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "direct-webm",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "hls",
+          "expectedSources": 1,
+          "expectedVideoVariants": 5,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "blob-unresolved, hls-confirmed"
+          ]
+        },
+        {
+          "id": "dash",
+          "expectedSources": 1,
+          "expectedVideoVariants": 10,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "blob-unresolved, dash-confirmed"
+          ]
+        },
+        {
+          "id": "dynamic",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "blob-mse",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "blob-unresolved, direct-confirmed"
+          ]
+        },
+        {
+          "id": "cross-origin-frame",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "multiple",
+          "expectedSources": 2,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            2,
+            2
+          ],
+          "observed": [
+            "direct-confirmed, direct-confirmed"
+          ]
+        },
+        {
+          "id": "no-video",
+          "expectedSources": 0,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "none"
+          ]
+        },
+        {
+          "id": "mime-negative",
+          "expectedSources": 0,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "direct-observed"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "http",
+      "startedAt": "2026-12-14T21:02:20.917Z",
+      "windowMs": 1800,
+      "lifecycle": {
+        "stopped": true,
+        "restored": true,
+        "navigation": true,
+        "frame": true,
+        "abortedFrame": "pass",
+        "concurrentTabs": true,
+        "staleCompletionRejected": true,
+        "popupUpdated": true
+      },
+      "cases": [
+        {
+          "id": "format-query",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "encoded-query",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "master-api",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "hls-path",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "hls-alias",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "dash-query",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "dash-confirmed"
+          ]
+        },
+        {
+          "id": "dash-alias",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "dash-confirmed"
+          ]
+        },
+        {
+          "id": "wrong-suffix",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "attachment",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "application-mp4",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "range",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "empty",
+          "expectedSources": 0,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "direct-observed"
+          ]
+        },
+        {
+          "id": "manifest-decoy",
+          "expectedSources": 0,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "hls-unresolved"
+          ]
+        },
+        {
+          "id": "fragment-burst",
+          "expectedSources": 0,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            11,
+            11
+          ],
+          "observed": [
+            "none"
+          ]
+        },
+        {
+          "id": "redirect",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "distinct-queries",
+          "expectedSources": 2,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            2,
+            2
+          ],
+          "observed": [
+            "direct-confirmed, direct-confirmed"
+          ]
+        }
+      ]
+    },
+    {
+      "key": "identityAndOrdering",
+      "startedAt": "2026-12-14T21:02:36.428Z",
+      "windowMs": 2500,
+      "lifecycle": {
+        "stopped": true,
+        "restored": true,
+        "navigation": true,
+        "frame": true,
+        "abortedFrame": "pass",
+        "concurrentTabs": true,
+        "staleCompletionRejected": true,
+        "popupUpdated": true
+      },
+      "cases": [
+        {
+          "id": "structured-video",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "redirect-player",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "soundtrack",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            0,
+            0
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "preview-only",
+          "expectedSources": 0,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-unsupported"
+          ]
+        },
+        {
+          "id": "quality-master",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "shadow-player",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "large-page",
+          "expectedSources": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "direct-confirmed"
+          ]
+        },
+        {
+          "id": "hls-master-only",
+          "expectedSources": 1,
+          "expectedVideoVariants": 5,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "hls-missing-child",
+          "expectedSources": 1,
+          "expectedVideoVariants": 1,
+          "omniPasses": 2,
+          "referenceSourceMatches": 2,
+          "referenceRows": [
+            1,
+            1
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "hls-master-child",
+          "expectedSources": 1,
+          "expectedVideoVariants": 2,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            2,
+            2
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        },
+        {
+          "id": "hls-child-master-inflight",
+          "expectedSources": 1,
+          "expectedVideoVariants": 2,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            2,
+            2
+          ],
+          "observed": [
+            "hls-unsupported"
+          ]
+        },
+        {
+          "id": "hls-pending-child-restart",
+          "expectedSources": 1,
+          "expectedVideoVariants": 2,
+          "omniPasses": 2,
+          "referenceSourceMatches": 0,
+          "referenceRows": [
+            2,
+            2
+          ],
+          "observed": [
+            "hls-confirmed"
+          ]
+        }
+      ]
+    }
+  ],
+  "nativePopup": [
+    {
+      "chromiumBuild": 1243,
+      "dimensions": {
+        "viewport": 455,
+        "client": 455,
+        "scroll": 455,
+        "body": 440,
+        "overflow": []
+      },
+      "passed": [
+        "real-two-quality-action-popup",
+        "720p-user-action-dedup-and-storage-focus-caret",
+        "close-reopen-current-job",
+        "UI-cancel-retry-independent-saved-file-validation",
+        "explicit-same-selection-new-intent",
+        "reopen-explicit-same-selection-new-intent"
+      ],
+      "saves": [
+        {
+          "height": 720,
+          "codecs": [
+            "h264",
+            "aac"
+          ],
+          "duration": "1.221979",
+          "decode": "ffmpeg -xerror exit 0"
+        },
+        {
+          "height": 720,
+          "codecs": [
+            "h264",
+            "aac"
+          ],
+          "duration": "1.221979",
+          "decode": "ffmpeg -xerror exit 0"
+        },
+        {
+          "height": 720,
+          "codecs": [
+            "h264",
+            "aac"
+          ],
+          "duration": "1.221979",
+          "decode": "ffmpeg -xerror exit 0"
+        }
+      ]
+    },
+    {
+      "chromiumBuild": 1255,
+      "dimensions": {
+        "viewport": 350,
+        "client": 350,
+        "scroll": 350,
+        "body": 350,
+        "overflow": []
+      },
+      "passed": [
+        "real-two-quality-action-popup",
+        "720p-user-action-dedup-and-storage-focus-caret",
+        "close-reopen-current-job",
+        "UI-cancel-retry-independent-saved-file-validation",
+        "explicit-same-selection-new-intent",
+        "reopen-explicit-same-selection-new-intent"
+      ],
+      "saves": [
+        {
+          "height": 720,
+          "codecs": [
+            "h264",
+            "aac"
+          ],
+          "duration": "1.221979",
+          "decode": "ffmpeg -xerror exit 0"
+        },
+        {
+          "height": 720,
+          "codecs": [
+            "h264",
+            "aac"
+          ],
+          "duration": "1.221979",
+          "decode": "ffmpeg -xerror exit 0"
+        },
+        {
+          "height": 720,
+          "codecs": [
+            "h264",
+            "aac"
+          ],
+          "duration": "1.221979",
+          "decode": "ffmpeg -xerror exit 0"
+        }
+      ]
+    }
+  ],
+  "httpBaseline": {
+    "bundles": {
+      "background.js": "c31ad525d61acbed9600febff701716df6495b1010336be9b41a5c76aa78af76",
+      "content.js": "8b3dbf0c7352facc47193eb6f491f85b4e5cfce10fa5859689917aadc7686b02",
+      "popup/index.js": "802bff8f676bd9b6a1e5ec392d93a7b7e2746e57cbf10c0f8dcb64f4908416a2",
+      "popup/index.html": "7152c06f889731b7a0d8bb093e0c6f8ca7c91bbda9948b857a2891e13901a2d5",
+      "popup/style.css": "75d9af3e72e8b8c3632e6d4c89f3c034dfc3ecd7485d55082e8a133383604a19",
+      "manifest.json": "8d786a22feb655d39817909627c5a326cc8e7379979b10c1cc456ec5f4478e5d"
+    },
+    "windowMs": 1300,
+    "trials": 1,
+    "passed": [
+      "range",
+      "manifest-decoy",
+      "redirect",
+      "distinct-queries"
+    ],
+    "failed": [
+      "format-query",
+      "encoded-query",
+      "master-api",
+      "hls-path",
+      "hls-alias",
+      "dash-query",
+      "dash-alias",
+      "wrong-suffix",
+      "attachment",
+      "application-mp4",
+      "empty",
+      "fragment-burst"
+    ],
+    "matchingInitialBuild": "719f651b780bda0e8ea75f63380d9027455b44f3"
+  },
+  "nativeCollector": {
+    "browser": "159.0.8154.6",
+    "results": [
+      {
+        "name": "SPA sources use current document URL",
+        "passed": true
+      },
+      {
+        "name": "late open shadow roots on existing hosts are discovered without rescan",
+        "passed": true
+      },
+      {
+        "name": "detached shadow roots release observer capacity",
+        "passed": true
+      }
+    ]
+  },
+  "followUp": [
+    {
+      "revision": "c4668c172cf8bfef4801fd8f2e70048c5a8770c2",
+      "popupSha256": "196c9c9c2b2a4eb16990588050e70480ec2f0709e6d99f78cb7781a36ef42b8a",
+      "windowMs": 3000,
+      "lifecycle": "pass",
+      "passed": [
+        "structured-video",
+        "redirect-player",
+        "soundtrack",
+        "preview-only",
+        "quality-master",
+        "direct-webm",
+        "hls",
+        "dash"
+      ],
+      "referenceSourceMatches": 6
+    },
+    {
+      "revision": "c4668c172cf8bfef4801fd8f2e70048c5a8770c2",
+      "popupSha256": "196c9c9c2b2a4eb16990588050e70480ec2f0709e6d99f78cb7781a36ef42b8a",
+      "windowMs": 1300,
+      "lifecycle": "pass",
+      "passed": [
+        "format-query",
+        "encoded-query",
+        "master-api",
+        "hls-path",
+        "hls-alias",
+        "dash-query",
+        "dash-alias",
+        "wrong-suffix",
+        "attachment",
+        "application-mp4",
+        "range",
+        "empty",
+        "manifest-decoy",
+        "fragment-burst",
+        "redirect",
+        "distinct-queries"
+      ],
+      "referenceSourceMatches": 11
+    }
+  ]
+}

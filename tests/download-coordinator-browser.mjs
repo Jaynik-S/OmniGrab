@@ -15,9 +15,10 @@ const mediaFailures=process.argv.includes('--media-failures');
 const refreshFailures=process.argv.includes('--refresh-failures');
 const reliability=process.argv.includes('--hls-reliability');
 const longDirectory=path.resolve(process.env.OMNIGRAB_LONG_HLS_DIR??'.cache/hls-reliability-source');
-if(reliability&&!existsSync(path.join(longDirectory,'list.m3u8'))){
+const missingGeneratedInit=!process.env.OMNIGRAB_LONG_HLS_DIR&&!existsSync(path.join(longDirectory,'init.mp4'));
+if(reliability&&(!existsSync(path.join(longDirectory,'list.m3u8'))||missingGeneratedInit)){
  await mkdir(longDirectory,{recursive:true});
- execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=blue:size=480x270:rate=30:duration=3424','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=3424','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','120','-c:a','aac','-b:a','32k','-ac','2','-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_segment_type','fmp4','-hls_segment_filename',path.join(longDirectory,'part%d.m4s'),path.join(longDirectory,'list.m3u8')],{stdio:'pipe'});
+ execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=blue:size=480x270:rate=30:duration=3424','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=3424','-c:v','libx264','-threads','1','-preset','ultrafast','-pix_fmt','yuv420p','-g','120','-c:a','aac','-b:a','32k','-ac','2','-f','hls','-hls_time','4','-hls_playlist_type','vod','-hls_segment_type','fmp4','-hls_segment_filename',path.join(longDirectory,'part%d.m4s'),path.join(longDirectory,'list.m3u8')],{cwd:longDirectory,stdio:'pipe'});
 }
 const initialRange=`bytes=0-${4*1024*1024-1}`;
 const selectedPaths=new Set(['/mux720/init.mp4','/mux720/part0.m4s','/mux720/part1.m4s','/mux720/part2.m4s']);
@@ -248,8 +249,9 @@ try{
   const unknownSource=await until(()=>call({type:'snapshot',tabId:unknownTab}),r=>Object.values(r.tab?.media??{}).some(m=>m.url===origin+'/mux720/list.m3u8'&&m.status==='confirmed'),'media-only source');
   const unknownMedia=Object.values(unknownSource.tab.media).find(m=>m.url===origin+'/mux720/list.m3u8'&&m.status==='confirmed');
   const beforeUnknown=report.requests.length;const unknown=await call({type:'download-start',request:{requestId:'native-storage-unknown-budget',tabId:unknownTab,epoch:unknownSource.tab.epoch,mediaId:unknownMedia.id,instance:unknownMedia.instance,filename:'unknown-budget.mp4'}});assert.equal(unknown.ok,true,JSON.stringify(unknown));
-  const unknownResult=(await done(unknown.job.id)).jobs.find(j=>j.id===unknown.job.id);assert.equal(unknownResult.phase,'failed');assert.equal(unknownResult.failure.code,'download-storage-budget-unknown');assert.equal(unknownResult.attachment,undefined);assert.equal(unknownResult.tempFile,undefined);assert.deepEqual(await files(),[]);
-  const unknownRequests=report.requests.slice(beforeUnknown).filter(r=>r.range).length;assert.equal(unknownRequests,0);report.cases.push({id:'media-only-unknown-budget',job:unknownResult,mediaRequests:unknownRequests});await unknownPage.close();
+  const unknownResult=(await done(unknown.job.id)).jobs.find(j=>j.id===unknown.job.id);assert.equal(unknownResult.phase,'complete',JSON.stringify(unknownResult));assert.ok(unknownResult.progress.outputBytes>0);assert.equal(unknownResult.progress.estimatedMediaBytes,undefined);assert.equal(unknownResult.attachment,undefined);assert.equal(unknownResult.tempFile,undefined);assert.deepEqual(await files(),[]);
+  const unknownSaved=await popup.evaluate(async id=>(await chrome.downloads.search({id}))[0],unknownResult.browserDownloadId);assert.equal(unknownSaved.state,'complete');execFileSync('ffmpeg',['-v','error','-xerror','-i',unknownSaved.filename,'-f','null','-'],{stdio:'pipe'});
+  const unknownRequests=report.requests.slice(beforeUnknown).filter(r=>r.range).length;assert.ok(unknownRequests>0);report.cases.push({id:'media-only-unknown-budget',job:unknownResult,mediaRequests:unknownRequests});await unknownPage.close();
   for(const fault of ['quota','write','directory']) {
    await host.evaluate(fault=>{globalThis.Worker=class extends __nativeWorker{constructor(_url,options){super(chrome.runtime.getURL('fault-'+fault+'.js'),options);}};},fault);
    const job=await start('native-storage-'+fault);const result=await done(job.id);const failed=result.jobs.find(j=>j.id===job.id);
@@ -262,7 +264,7 @@ try{
   await host.evaluate(()=>{globalThis.Worker=__nativeWorker;__proofChannel.close();});
   const next=await start('native-after-storage-recovery');const recovered=await done(next.id);const saved=recovered.jobs.find(j=>j.id===next.id);assert.equal(saved.phase,'complete',JSON.stringify(saved));
   const browser=await popup.evaluate(async id=>(await chrome.downloads.search({id}))[0],saved.browserDownloadId);assert.equal(browser.state,'complete');assert.equal(path.basename(browser.filename),'native-after-storage-recovery.mp4');execFileSync('ffmpeg',['-v','error','-xerror','-i',browser.filename,'-f','null','-'],{stdio:'pipe'});
-  const all=await popup.evaluate(async()=>chrome.downloads.search({}));assert.equal(all.length,2);assert.deepEqual(await files(),[]);
+  const all=await popup.evaluate(async()=>chrome.downloads.search({}));assert.equal(all.length,3);assert.deepEqual(await files(),[]);
   report.cases.push({id:'ordinary-save-after-storage-failures',job:saved,browser,decode:'ffmpeg -xerror exit 0',totalBrowserDownloads:all.length});
  } else if(fixRound1) {
   for(const boundary of ['after-attach','before-attach']) {

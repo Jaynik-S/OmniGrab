@@ -185,6 +185,7 @@ test('disables protected, unknown-clearance, live and unsupported downloads with
     const tab: TabState = { id: 7, epoch: 1, url: 'https://page.test/', documents: { 0: 'doc-a' }, media: { [source.id]: source }, updatedAt: 1, dropped: 0, errors: [] };
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [], start: async () => { throw Error('must not start'); } });
     assert.ok(target.querySelector('.download-unavailable')?.textContent, JSON.stringify(more));
+    assert.equal(target.querySelector('.output'), null, 'unavailable media should not advertise an output');
     assert.equal(target.querySelector('.download-start'), null);
   }
 });
@@ -254,8 +255,13 @@ test('keeps technical failure details open only for their own download after a r
   const options = { jobs: [first, second], start: async () => { throw Error('unused'); } };
   const refresh = () => renderSnapshot(target, { revision: 1 }, () => {}, options);
   refresh();
+  const history = target.querySelector('details.download-jobs')!;
+  assert.equal(history.hasAttribute('open'), false);
+  assert.match(history.querySelector('summary')!.textContent!, /2 failed/);
+  history.setAttribute('open', '');
   target.querySelector('[data-job-id="job-a"] .job-details')!.setAttribute('open', '');
   refresh();
+  assert.equal(target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, true);
   assert.equal(!!target.querySelector<HTMLDetailsElement>('[data-job-id="job-a"] .job-details')!.open, true);
   assert.equal(!!target.querySelector<HTMLDetailsElement>('[data-job-id="job-b"] .job-details')!.open, false);
   assert.equal(target.querySelector('.download-job .error')?.textContent, 'Free some storage, then retry.');
@@ -271,7 +277,7 @@ test('keeps all jobs separate from a navigated source and renders honest phases 
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [record], start: async () => { throw Error('unused'); } });
     const history = target.querySelector('.download-jobs'); assert.ok(history);
     assert.match(history.textContent!, /Earlier \/ other source/);
-    assert.match(history.textContent!, /512 bytes.*768 bytes.*Total size unknown/);
+    assert.match(history.textContent!, phase === 'complete' ? /512 bytes.*768 bytes.*Saved size: 768 bytes/ : /512 bytes.*768 bytes.*Total size unknown/);
     assert.doesNotMatch(history.textContent!, /216 bytes/);
     assert.equal(history.querySelector('.job-phase')?.textContent, label);
     assert.equal(document.querySelector('script'), null);
@@ -511,4 +517,54 @@ test('Retry follows actual cleanup ownership, preserving the processing cause an
  assert.match(target.textContent!,/A media segment could not be read/);
  delete failed.tempFile;failed.failure={code:'download-cleanup-pending',message:'Old cleanup diagnostic.'};refresh();
  assert.equal(target.querySelector<HTMLButtonElement>('.download-retry')!.disabled,false,'released resources cannot leave Retry permanently disabled');
+});
+
+test('audio files and audio-only playlists are available without inflating the video count', () => {
+  const { target } = render([
+    item('https://cdn.test/music', { type: 'direct', mime: 'audio/mp4' }),
+    item('https://cdn.test/album.m3u8', { variants: [{ id: 'audio', kind: 'audio' }] }),
+    item('https://cdn.test/film.m3u8', { mime: 'audio/mpegurl', variants: [{ id: '720', kind: 'video' }] }),
+    item('https://cdn.test/download', { type: 'direct', filename: 'Flower Movie.mp4' }),
+  ]);
+  assert.equal(target.querySelectorAll('.audio-media article').length, 2);
+  assert.equal(target.querySelector('.primary-media .source-count')?.textContent, '2');
+  assert.match(target.querySelector('.primary-media')!.textContent!, /Flower Movie.mp4/);
+});
+
+test('download details correlate the stage, HTTP response, estimate and job without masking failures', () => {
+  const { target } = render([]);
+  const record = job('failed');
+  record.failure = {stage:'media',httpStatus:403,code:'download-media-http-403',message:'Refresh the page and retry.'};
+  record.progress.estimatedMediaBytes = 999;
+  renderSnapshot(target,{revision:2},()=>{},{jobs:[record],start:async()=>{throw Error('unused');}});
+  const details = target.querySelector('.job-details')!.textContent!;
+  assert.match(details,/Job job-a/);
+  assert.match(details,/Media retrieval · HTTP 403/);
+  assert.match(details,/Estimated media size: 999 bytes/);
+  assert.doesNotMatch(details,/Total size unknown/);
+  assert.doesNotMatch(target.querySelector('.diagnostics')!.textContent!,/No recorded errors/);
+  assert.match(target.querySelector('.diagnostics')!.textContent!,/1 failed download/);
+});
+
+test('the selected source shows the last failure beside Download until a new attempt supersedes it', () => {
+  const {source,tab,record} = repeatSource();
+  const {target} = render([source]);
+  const failed = record('old','failed');
+  failed.failure={code:'download-media-http-403',stage:'media',httpStatus:403,message:'The media server returned HTTP 403. Refresh the source page and retry.'};
+  const jobs=[failed];
+  const refresh=()=>renderSnapshot(target,{tab,revision:1},()=>{},{jobs,start:async()=>{throw Error('unused');}});
+  const message=()=>target.querySelector('.download-controls .download-unavailable')!.textContent;
+  refresh();
+  assert.match(message()!,/HTTP 403/);
+  const other = record('other','complete');
+  other.selection.tabId++;
+  other.createdAt=failed.createdAt+1;
+  jobs.push(other);
+  refresh();
+  assert.match(message()!,/HTTP 403/);
+  const retry = record('new','processing');
+  retry.createdAt=failed.createdAt+2;
+  jobs.push(retry);
+  refresh();
+  assert.equal(message(),'');
 });

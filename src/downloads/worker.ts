@@ -1,5 +1,6 @@
 import type { DownloadPlan, ResourceFetch } from './model.ts';
 import { remuxToMp4 } from './remux.ts';
+import { copyDirectMp4 } from './direct.ts';
 import { createOpfsOutput } from './opfs.ts';
 import { OPFS_NAMESPACE } from './host-protocol.ts';
 import { storageIoError } from './storage.ts';
@@ -29,17 +30,21 @@ scope.onmessage=({data})=>{
  if(data.type==='response'){receiveResponse(data);return;}
  if(data.type==='cancel'){lifetime.abort(Error('download-canceled'));return;}
  if(data.type!=='run')return;
+ const plan=data.plan as DownloadPlan;
  const progress=createWorkerProgress(progress=>scope.postMessage({type:'progress',progress}));
  void (async()=>{
   let directory: FileSystemDirectoryHandle;
   try { directory=await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_NAMESPACE,{create:true}); }
   catch(error) { throw storageIoError(error); }
-  const output=await createOpfsOutput(directory,data.tempFile);
-  const result=await remuxToMp4(data.plan as DownloadPlan,{fetcher,output,signal:lifetime.signal,onProgress:progress.push});
+  const output=await createOpfsOutput(directory,data.tempFile,data.outputLimit);
+  const options={fetcher,output,signal:lifetime.signal,onProgress:progress.push};
+  const result=plan.selection?.direct ?
+    await copyDirectMp4(plan,options,async()=> (await directory.getFileHandle(data.tempFile)).getFile()) :
+    await remuxToMp4(plan,options);
   progress.flush();progress.dispose();
   scope.postMessage({type:'complete',result});
  })().catch(error=>{
   progress.flush();progress.dispose();
-  scope.postMessage({type:'failed',error:processingFailureCode(error,'download-remux-failed')});
+  scope.postMessage({type:'failed',error:processingFailureCode(error,plan.selection?.direct?'download-direct-failed':'download-remux-failed')});
  });
 };
