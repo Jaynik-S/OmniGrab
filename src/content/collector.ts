@@ -119,6 +119,8 @@ export interface MediaObserverOptions {
   delay?: number;
   /** Visible-document discovery interval for roots attached without a DOM mutation. */
   sweepInterval?: number;
+  /** Invoked after full-document scans whenever previously tracked media elements detach. */
+  onElements?: (activeElementIds: string[]) => void;
 }
 
 export function observeMedia(document: Document, pageUrl: string, report: (batch: CollectedObservation[]) => void, options: MediaObserverOptions = {}) {
@@ -126,9 +128,24 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
   const roots = new Set<Node>();
   const observed = new Set<Node>();
   const recent = new Map<string, string>();
+  let lastActiveKey = '';
+  let seenAnyElement = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
-  const emit = (batch: CollectedObservation[]) => {
+  const reportFullScan = (batch: CollectedObservation[]) => {
+    const activeIds = [...new Set(batch.map(item => item.elementId).filter((id): id is string => !!id))].sort();
+    if (activeIds.length) seenAnyElement = true;
+    const key = activeIds.join(',');
+    if (seenAnyElement && key !== lastActiveKey) {
+      const prev = lastActiveKey ? lastActiveKey.split(',') : [];
+      lastActiveKey = key;
+      if (prev.some(id => !activeIds.includes(id))) options.onElements?.(activeIds);
+    } else if (!lastActiveKey && key) {
+      lastActiveKey = key;
+    }
+  };
+  const emit = (batch: CollectedObservation[], fullDocument = false) => {
+    if (fullDocument) reportFullScan(batch);
     const changed = batch.filter(item => {
       const key = `${item.method}:${item.elementId}:${item.url}`;
       const value = JSON.stringify(item);
@@ -146,7 +163,7 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
     const work = [...roots];
     roots.clear();
     for (const root of work) {
-      if (root === document || root.isConnected) emit(scan(root, document, pageUrl, watch));
+      if (root === document || root.isConnected) emit(scan(root, document, pageUrl, watch), root === document);
     }
   };
   const schedule = (root: Node) => {
@@ -171,6 +188,15 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
         const target = record.target as Element;
         if (target.localName === 'video' || target.localName === 'audio' || target.localName === 'script') schedule(target);
         for (const node of record.addedNodes) if (node.nodeType === 1) schedule(node);
+        for (const node of record.removedNodes) {
+          if (node.nodeType === 1) {
+            const el = node as Element;
+            if (el.localName === 'video' || el.localName === 'audio' || seenAnyElement && el.querySelector?.('video, audio')) {
+              schedule(document);
+              break;
+            }
+          }
+        }
       }
     }
   }) : undefined;
@@ -199,7 +225,7 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
     for (const event of events) root.addEventListener(event, onEvent, true);
   }
   watch(document);
-  emit(scan(document, document, pageUrl, watch));
+  emit(scan(document, document, pageUrl, watch), true);
   const visible = () => document.visibilityState !== 'hidden';
   // attachShadow on an already connected host is invisible to document MutationObserver.
   const sweep = setInterval(() => {

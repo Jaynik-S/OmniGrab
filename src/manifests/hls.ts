@@ -39,6 +39,7 @@ export function parseHls(text: string, baseUrl: string, visit?: (entry: HlsEntry
   checkText(text);
   resolveHttp(baseUrl, baseUrl);
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).map(line => line.trim());
+  while (lines.length && !lines[0]) lines.shift();
   if (lines.shift() !== '#EXTM3U') throw new Error('Missing HLS EXTM3U header');
   const info: ManifestInfo = { type: 'hls', variants: [], childUrls: [], segmentUrls: [], protected: false };
   const definitions = new Map<string, string>();
@@ -161,6 +162,11 @@ export function parseHls(text: string, baseUrl: string, visit?: (entry: HlsEntry
   if (stream || segmentDuration !== undefined) throw new Error('Missing HLS URI');
   if (!master && !media) throw new Error('Unsupported empty HLS playlist');
   if (!Number.isFinite(duration + trailingParts)) throw new Error('Invalid HLS total duration');
-  if (media) { info.duration = duration + trailingParts; info.live ??= true; }
+  if (media) {
+    info.duration = duration + trailingParts;
+    info.live ??= true;
+    if (info.segmentUrls.length && info.segmentUrls.every(url => /\.(?:vtt|webvtt)(?:$|[?#])/i.test(url)))
+      info.previewOnly = true;
+  }
   return uniqueReferences(info);
 }

@@ -57,7 +57,11 @@ function resourceEntries(entries: PerformanceEntry[]) {
   enqueue(observations);
 }
 
-const media = observeMedia(document, location.href, enqueue);
+const media = observeMedia(document, location.href, enqueue, {
+  onElements(activeElementIds) {
+    void chrome.runtime.sendMessage({ type: 'prune-elements', activeElementIds }).catch(() => undefined);
+  },
+});
 resourceEntries(performance.getEntriesByType('resource'));
 if (typeof PerformanceObserver !== 'undefined') {
   try {

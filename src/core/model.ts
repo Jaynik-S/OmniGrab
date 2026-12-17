@@ -36,6 +36,7 @@ export interface ManifestInfo {
   duration?: number;
   previewOnly?: boolean;
   truncated?: number;
+  finalUrl?: string;
 }
 
 export interface Observation {

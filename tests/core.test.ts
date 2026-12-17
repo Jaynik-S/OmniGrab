@@ -423,3 +423,72 @@ test('an HLS master keeps live status unknown until a parsed media child establi
     assert.equal(s.tabs[1].media[parentUrl].live, live);
   }
 });
+
+test('byte-range adaptive chunks and YouTube videoplayback shard duplicates are deduplicated', () => {
+  for (const chunkUrl of [
+    'https://rr4---sn-a.googlevideo.com/videoplayback?id=abc&itag=137&mime=video%2Fmp4&range=0-262143&rn=1',
+    'https://cdn.test/video.mp4?bytestart=0&byteend=65535',
+    'https://rr1---sn-a.googlevideo.com/videoplayback?id=abc&itag=248&sq=14',
+  ]) {
+    assert.equal(classify(observation(chunkUrl)), undefined, chunkUrl);
+  }
+  let s = start();
+  const shard1 = 'https://rr1---sn-a.googlevideo.com/videoplayback?id=abc&itag=18&mime=video%2Fmp4&rn=1';
+  const shard2 = 'https://rr4---sn-a.googlevideo.com/videoplayback?id=abc&itag=18&mime=video%2Fmp4&rn=2';
+  s = ingest(s, observation(shard1)).state;
+  s = ingest(s, observation(shard2, { observedAt: 1200 })).state;
+  assert.deepEqual(Object.keys(s.tabs[1].media), [shard1]);
+  assert.ok(s.tabs[1].media[shard1].redirects?.includes(shard2));
+});
+
+test('superseded blobs on the same player element and detached transient splashes are pruned', () => {
+  let s = start();
+  const blob1 = 'blob:https://page.test/one';
+  const blob2 = 'blob:https://page.test/two';
+  s = ingest(s, observation(blob1, { method: 'dom', mime: undefined, statusCode: undefined, elementId: 'media-1', role: 'current', duration: 120 })).state;
+  s = ingest(s, observation(blob2, { method: 'dom', mime: undefined, statusCode: undefined, elementId: 'media-1', role: 'current', duration: 3380 })).state;
+  assert.deepEqual(Object.keys(s.tabs[1].media), [blob2]);
+
+  const intro = 'https://page.test/videos/intro.mp4';
+  const mainUrl = 'https://cdn.test/vd/abc/index-s1080p-v1-a1.m3u8?s=token1';
+  s = ingest(s, observation(intro, { method: 'dom', elementId: 'media-intro', role: 'current', duration: 3.75 })).state;
+  s = ingest(s, observation(intro, { bytes: 768402 })).state;
+  s = core.pruneElements(s, 1, 0, 'doc-a', ['media-1']);
+  assert.ok(s.tabs[1].media[intro], 'short video stays while no other confirmed remote video exists');
+  const main = ingest(s, observation(mainUrl, { mime: 'application/vnd.apple.mpegurl' }));
+  s = applyManifest(main.state, main.probe!, parseHls('#EXTM3U\n#EXTINF:2609.1,\nseg-1.m4s\n#EXT-X-ENDLIST', mainUrl));
+  assert.equal(s.tabs[1].media[intro], undefined, 'detached short intro video is removed once main episode confirms');
+  assert.ok(s.tabs[1].media[mainUrl]);
+});
+
+test('token-rotated HLS playlists, forwarded child queries, and standalone sibling renditions deduplicate', () => {
+  let s = start();
+  const hls1080a = 'https://cdn.test/vd/xyz/index-s1080p-v1-a1.m3u8?s=t1';
+  const hls1080b = 'https://cdn.test/vd/xyz/index-s1080p-v1-a1.m3u8?s=t2';
+  const hls720 = 'https://cdn.test/vd/xyz/index-s720p-v1-a1.m3u8?s=t2';
+  const body1080 = '#EXTM3U\n#EXTINF:10,\nhttps://seg.test/1080-1.m4s\n#EXTINF:10,\nhttps://seg.test/1080-2.m4s\n#EXT-X-ENDLIST';
+  const body720 = '#EXTM3U\n#EXTINF:10,\nhttps://seg.test/720-1.m4s\n#EXTINF:10,\nhttps://seg.test/720-2.m4s\n#EXT-X-ENDLIST';
+  const r1 = ingest(s, observation(hls1080a, { mime: 'application/vnd.apple.mpegurl' }));
+  s = applyManifest(r1.state, r1.probe!, parseHls(body1080, hls1080a));
+  const r2 = ingest(s, observation(hls1080b, { mime: 'application/vnd.apple.mpegurl', observedAt: 1500 }));
+  s = applyManifest(r2.state, r2.probe!, parseHls(body1080, hls1080b));
+  assert.deepEqual(Object.keys(s.tabs[1].media), [hls1080b], 'rotated token replaces older duplicate');
+  const r3 = ingest(s, observation(hls720, { mime: 'application/vnd.apple.mpegurl', observedAt: 2000 }));
+  s = applyManifest(r3.state, r3.probe!, parseHls(body720, hls720));
+  assert.deepEqual(Object.keys(s.tabs[1].media), [hls1080b], 'sibling standalone renditions group into one HLS item');
+  assert.deepEqual(s.tabs[1].media[hls1080b].variants.map(v => v.height).sort((a, b) => (b ?? 0) - (a ?? 0)), [1080, 720]);
+
+  // Master with query-less child owns child request with forwarded query token.
+  let m = start();
+  const masterUrl = 'https://cdn.test/stream/master.m3u8?token=abc';
+  const masterObs = ingest(m, observation(masterUrl, { mime: 'application/vnd.apple.mpegurl' }));
+  m = applyManifest(masterObs.state, masterObs.probe!, parseHls('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=1280x720\n720p.m3u8', masterUrl));
+  m = ingest(m, observation('https://cdn.test/stream/720p.m3u8?token=abc', { mime: 'application/vnd.apple.mpegurl' })).state;
+  assert.deepEqual(Object.keys(m.tabs[1].media), [masterUrl]);
+
+  // WebVTT-only HLS playlist is marked previewOnly/unsupported so it never lists as a video.
+  const subUrl = 'https://cdn.test/stream/subs.m3u8';
+  const subObs = ingest(start(), observation(subUrl, { mime: 'application/vnd.apple.mpegurl' }));
+  const subState = applyManifest(subObs.state, subObs.probe!, parseHls('#EXTM3U\n#EXTINF:6,\npart1.vtt\n#EXT-X-ENDLIST', subUrl));
+  assert.equal(subState.tabs[1].media[subUrl].status, 'unsupported');
+});
