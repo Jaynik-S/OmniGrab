@@ -86,5 +86,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   media.rescan();
   resourcesSeen.clear();
   resourceEntries(performance.getEntriesByType('resource'));
-  sendResponse({ ok: true });
+  if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+  void flush().then(() => sendResponse({ ok: true }), () => sendResponse({ ok: true }));
+  return true;
 });

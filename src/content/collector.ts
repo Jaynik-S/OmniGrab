@@ -234,7 +234,13 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
   const onVisibility = () => { if (visible()) schedule(document); };
   document.addEventListener('visibilitychange', onVisibility);
   return {
-    rescan() { recent.clear(); schedule(document); },
+    rescan() {
+      recent.clear();
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+      roots.clear();
+      roots.add(document);
+      flush();
+    },
     disconnect() {
       stopped = true;
       if (timer !== undefined) clearTimeout(timer);
