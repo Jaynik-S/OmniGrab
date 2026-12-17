@@ -324,3 +324,26 @@ test('a positively unstarted host recovers before attach without requiring the o
  assert.equal(result.jobs[0]!.phase,'interrupted');assert.equal(result.jobs[0]!.attachment,undefined);assert.equal(result.jobs[0]!.tempFile,undefined);
  assert.equal(f.hosts.size,0);
 });
+
+test('clearHistory removes settled terminal downloads while preserving active and unsettled jobs',async()=>{
+ const active=historyJob('active','processing');
+ active.tempFile='active.mp4';active.attachment={jobId:'active',capability:'a'.repeat(64),tabId:1,frameId:2,documentId:'doc'};
+ const queued=historyJob('queued','queued',{sourceUrl:'https://media.test/queued.m3u8'});
+ const done=historyJob('done','complete');
+ const failed=historyJob('failed','failed');
+ failed.failure={code:'download-stale-selection',stage:'selection',message:'Stale source.'};
+ const canceled=historyJob('canceled','canceled');
+ const interrupted=historyJob('interrupted','interrupted');
+ const unsettledTemp=historyJob('cleanup','failed');
+ unsettledTemp.tempFile='cleanup.mp4';
+ const uncertain=historyJob('uncertain','interrupted');
+ uncertain.saveIntent={objectUrl:'blob:chrome-extension://'+'a'.repeat(32)+'/uncertain',attemptedAt:1};
+ uncertain.failure={code:'download-save-uncertain',stage:'saving',message:'Unknown outcome.'};
+ const f=fixture({version:1,jobs:[active,queued,done,failed,canceled,interrupted,unsettledTemp,uncertain]});
+ const result=await f.coordinator.clearHistory();
+ assert.equal(result.ok,true);
+ if(!result.ok)throw Error('clearHistory failed');
+ assert.deepEqual(result.clearedIds,['done','failed','canceled','interrupted']);
+ assert.deepEqual(result.jobs.map(j=>j.id),['active','queued','cleanup','uncertain']);
+ assert.deepEqual((await f.store.read()).jobs.map(j=>j.id),['active','queued','cleanup','uncertain']);
+});

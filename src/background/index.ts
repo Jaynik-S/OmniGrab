@@ -162,6 +162,7 @@ async function message(raw: unknown, sender: chrome.runtime.MessageSender) {
     if (m.type === 'download-start') return downloads.start(m.request as DownloadStartRequest);
     if (m.type === 'download-cancel' && typeof m.jobId === 'string') return downloads.cancel(m.jobId);
     if (m.type === 'download-retry' && typeof m.jobId === 'string' && typeof m.requestId === 'string') return downloads.retry(m.jobId, m.requestId);
+    if (m.type === 'download-clear-history') return downloads.clearHistory();
     if (m.type === 'download-snapshot') return downloads.snapshot();
     return { ok: false, error: { code: 'download-message-invalid', message: 'Invalid download request' } };
   }

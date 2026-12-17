@@ -2,7 +2,7 @@ import { clearPreviews } from './previews.ts';
 import { renderSnapshot } from './view.ts';
 import type { SnapshotResponse } from './view.ts';
 import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
-import type { JobOutcome } from '../downloads/coordinator.ts';
+import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
 
 const results = document.querySelector<HTMLElement>('#results')!;
 const status = document.querySelector<HTMLElement>('#status')!;
@@ -22,6 +22,16 @@ function render() {
     start: request => control({ type: 'download-start', request }),
     cancel: jobId => control({ type: 'download-cancel', jobId }),
     retry: (jobId, requestId) => control({ type: 'download-retry', jobId, requestId }),
+    clearHistory: async () => {
+      const outcome = await chrome.runtime.sendMessage({ type: 'download-clear-history' }) as ClearHistoryOutcome;
+      if (!outcome || typeof outcome.ok !== 'boolean') throw new Error('Invalid download clear response');
+      if (outcome.ok) {
+        jobs = outcome.jobs;
+        jobsRevision++;
+        render();
+      }
+      return outcome;
+    },
   });
 }
 async function control(message: { type: 'download-start'; request: DownloadStartRequest } |

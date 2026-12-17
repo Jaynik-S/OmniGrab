@@ -4,6 +4,9 @@ import type { DownloadAttachment } from './transport.ts';
 import { DownloadStore, isTerminalPhase } from './store.ts';
 import { downloadFailure, failureMessage } from './errors.ts';
 export type JobOutcome = { ok: true; job: DownloadJob } | { ok: false; error: { code: string; message: string }; job?: DownloadJob };
+export type ClearHistoryOutcome =
+  | { ok: true; jobs: DownloadJob[]; clearedIds: string[]; clearedRequestIds: string[] }
+  | { ok: false; error: { code: string; message: string }; jobs?: DownloadJob[] };
 export interface BrowserTransfer { id: number; url: string; state: 'in_progress' | 'complete' | 'interrupted'; }
 export interface CoordinatorDependencies {
  store: DownloadStore; select(request: DownloadStartRequest): Promise<DownloadSelection>;
@@ -196,5 +199,29 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   const s=job.selection;return start({requestId,tabId:s.tabId,epoch:s.epoch,mediaId:s.mediaId,instance:s.instance,variantId:s.requestedVariantId,filename:s.filename});
   }catch{return error('download-retry-failed');}
  }
- return {start,cancel,retry,reconcile,async snapshot(){return reconcile();}};
+ const isClearable = (job: DownloadJob) =>
+  isTerminalPhase(job.phase) && !job.attachment && !job.tempFile &&
+  job.failure?.code !== 'download-save-uncertain' &&
+  (!job.saveIntent || job.browserDownloadId !== undefined);
+ async function clearHistory(): Promise<ClearHistoryOutcome> {
+  return serial(async (): Promise<ClearHistoryOutcome> => {
+   try {
+    const jobs = (await d.store.read()).jobs;
+    if (d.store.error) return { ok: false, error: { code: 'download-metadata-unavailable', message: failureMessage('download-metadata-unavailable') ?? 'Download metadata is unavailable.' } };
+    const removable = jobs.filter(isClearable);
+    if (!removable.length) return { ok: true, jobs, clearedIds: [], clearedRequestIds: [] };
+    const removed = new Set(removable.map(job => job.id));
+    const next = await d.store.dispatch(state => ({ ...state, jobs: state.jobs.filter(job => !removed.has(job.id)) }));
+    return {
+     ok: true,
+     jobs: next.jobs,
+     clearedIds: removable.map(job => job.id),
+     clearedRequestIds: removable.map(job => job.requestId),
+    };
+   } catch {
+    return { ok: false, error: { code: 'download-clear-failed', message: 'Could not clear download history.' } };
+   }
+  });
+ }
+ return {start,cancel,retry,clearHistory,reconcile,async snapshot(){return reconcile();}};
 }
