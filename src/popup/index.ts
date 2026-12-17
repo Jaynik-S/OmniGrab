@@ -1,3 +1,4 @@
+import { clearPreviews } from './previews.ts';
 import { renderSnapshot } from './view.ts';
 import type { SnapshotResponse } from './view.ts';
 import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
@@ -74,12 +75,13 @@ async function refresh() {
 
 rescan.addEventListener('click', async () => {
   if (tabId === undefined) return;
+  clearPreviews();
   rescan.disabled = true;
-  status.textContent = 'Requesting DOM and resource rescan…';
+  status.textContent = 'Scanning this page…';
   try {
     const response = await chrome.runtime.sendMessage({ type: 'rescan', tabId }) as { error?: string } | undefined;
     if (response?.error) throw new Error(response.error);
-    status.textContent = 'Rescan requested. New observations appear as they arrive.';
+    status.textContent = '';
     await refresh();
   } catch (error) { status.textContent = `Rescan unavailable: ${explain(error)}`; }
   finally { rescan.disabled = false; }
@@ -107,6 +109,7 @@ async function open() {
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (current !== activationId) return;
     if (active?.id === undefined) throw new Error('No active browser tab');
+    clearPreviews();
     tabId = active.id;
     snapshot = { revision: 0 };
     render();

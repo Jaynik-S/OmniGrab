@@ -16,7 +16,7 @@ Downloads run entirely in the browser. OmniGrab remuxes supported HLS video and 
 - Rescan dynamic pages and media inside frames and open shadow roots.
 
 <p align="center">
-  <img src="docs/images/omnigrab-demo.png" alt="OmniGrab popup showing its empty state, Rescan button, and Downloads section" width="360">
+  <img src="docs/images/omnigrab-demo.png" alt="OmniGrab Dusk popup with playback guidance, Rescan and collapsed Diagnostics" width="320">
 </p>
 
 *Demo screenshot: the popup before a video source has been detected.*
@@ -43,8 +43,8 @@ After changing extension code, run `npm.cmd run build`, reload the extension, an
 
 1. Open a video page and start playback so Chrome requests the media.
 2. Open OmniGrab. Use **Rescan** if the source has not appeared.
-3. Choose the video by duration or file size. A page can load both a short clip and a full video. For HLS, choose a quality when available. **Source** means there is one playlist to save.
-4. Edit the filename if needed, click **Download MP4**, and keep the originating page open. You can close the popup and reopen it to check progress or cancel.
+3. Identify the video by preview and duration. Open **Source details** for the URL and technical information. Choose a quality when available.
+4. Use **Rename** to edit the filename if needed. Click **Download** and keep the originating page open. You can close the popup and reopen **Downloads** to check progress or cancel.
 5. Wait for **Saved by Chrome**, then find the MP4 in Chrome's downloads. Use **Retry** after a failed attempt, or **Download again** for another copy.
 
 Refreshing or navigating the page clears its earlier failed/interrupted downloads once cleanup finishes. Saved history and other tabs are preserved. Downloads still active in Chrome retain their save state.
@@ -53,7 +53,9 @@ An unknown total size is normal for some playlists. OmniGrab checks browser stor
 
 See [playback timing and Windows decoder tests](docs/PLAYBACK_TIMING.md), [download comparisons](docs/DOWNLOAD_PARITY.md) and [HLS recovery tests](docs/HLS_DOWNLOAD_RELIABILITY.md).
 
-Rescan checks current media elements and resource history and retries failed manifest probes. It does not start playback or force fresh network requests.
+**Previews** use the video’s poster or a frame already decoded by the player. Opening the popup can request the poster from its original site. The extension applies the Dusk filter locally, without AI services or uploads. Thumbnails are held in memory only while the popup is open. If the browser blocks access or a player cannot be matched, the mascot appears instead.
+
+**Rescan** checks current media elements and resource history, retries failed manifest probes and refreshes previews. It does not start playback or seek.
 
 ## 🎞️ Supported media
 

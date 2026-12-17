@@ -1,3 +1,4 @@
+import { capturePreview } from './preview.ts';
 import { collectResources, observeMedia } from './collector.ts';
 import type { CollectedObservation } from './collector.ts';
 import { createManifestRequestHandler } from './manifest-fetch.ts';
@@ -68,6 +69,11 @@ if (typeof PerformanceObserver !== 'undefined') {
 const manifestRequests = createManifestRequestHandler(chrome.runtime.id);
 const downloadAttachments = createDownloadAttachmentHandler(chrome.runtime.id);
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === 'video-preview') {
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup/index.html')) return;
+    void capturePreview(message).then(data => sendResponse(data ?? null), () => sendResponse(null));
+    return true;
+  }
   const downloadHandled = downloadAttachments(message, sender, sendResponse);
   if (downloadHandled !== undefined) return downloadHandled;
   const handled = manifestRequests(message, sender, sendResponse);

@@ -1,3 +1,4 @@
+import { rememberVideo } from './preview.ts';
 import { declaredMedia } from './declarations.ts';
 import { mediaPath } from '../core/classify.ts';
 import type { Observation } from '../core/model.ts';
@@ -68,6 +69,7 @@ function mediaSources(media: HTMLMediaElement, document: Document, pageUrl: stri
   if (!elementId) { elementId = `media-${++nextId}`; ids.set(media, elementId); }
   const current = sourceUrl(media.currentSrc, base) ?? sourceUrl(media.getAttribute('src'), base);
   const video = media as HTMLVideoElement;
+  if (media.localName === 'video') rememberVideo(elementId, video);
   const shared = {
     method: 'dom' as const, elementId, pageUrl, audioElement: media.localName === 'audio', title: document.title.slice(0, 512),
     poster: sourceUrl(media.getAttribute('poster'), base, false),
