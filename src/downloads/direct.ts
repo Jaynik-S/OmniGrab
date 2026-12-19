@@ -62,6 +62,7 @@ export async function copyDirectMp4(plan: DownloadPlan, options: RemuxOptions, g
           expected = total ?? (length === null ? undefined : Number(length));
         } else throw Error('download-range-mismatch');
         if (length !== null && Number(length) + outputBytes !== expected) throw Error('download-body-truncated');
+        if (response.status === 200 && expected !== undefined && Number.isSafeInteger(expected) && expected > 0) total ??= expected;
         while (true) {
           const part = await reader.read();
           signal.throwIfAborted();

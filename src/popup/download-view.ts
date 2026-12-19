@@ -3,6 +3,7 @@ import { directMp4 } from '../core/classify.ts';
 import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
 import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
+import { formatBitrate, formatBytePair, formatBytes, formatDuration } from './format.ts';
 
 const stages: Record<DownloadFailureStage, string> = {
   selection: 'Source selection', startup: 'Startup', playlist: 'Playlist resolution',
@@ -132,7 +133,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         unavailable.value = form.variantId!; unavailable.selected = true; quality.append(unavailable);
       }
       for (const variant of variants) {
-        const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : 'Source quality') as HTMLOptionElement;
+        const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? formatBitrate(variant.bandwidth) : 'Source quality') as HTMLOptionElement;
         option.value = variant.id; option.selected = variant.id === form.variantId; quality.append(option);
       }
       quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
@@ -255,13 +256,29 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         }[job.phase];
         article.append(element(document, 'p', phase, 'job-phase'));
         const p = job.progress;
-        const size = p.estimatedMediaBytes ? `Estimated media size: ${p.estimatedMediaBytes.toLocaleString()} bytes` :
-          job.phase === 'complete' ? `Saved size: ${p.outputBytes.toLocaleString()} bytes` : 'Total size unknown';
-        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · ${size}`, 'muted'));
+        const size = p.estimatedMediaBytes ? `Estimated media size: ${formatBytes(p.estimatedMediaBytes)}` :
+          job.phase === 'complete' ? `Saved size: ${formatBytes(p.outputBytes)}` : 'Total size unknown';
+        technical.append(element(document, 'p', `Media read: ${formatBytes(p.inputBytes)} · MP4 written: ${formatBytes(p.outputBytes)} · ${size}`, 'muted'));
         if (p.seconds !== undefined && p.duration !== undefined && p.duration > 0) {
+          const current = Math.max(0, Math.min(p.seconds, p.duration));
+          const pct = Math.min(100, Math.max(0, Math.round((p.seconds / p.duration) * 100)));
           const progress = element(document, 'progress') as HTMLProgressElement;
-          progress.max = p.duration; progress.value = Math.min(p.seconds, p.duration); progress.setAttribute('aria-label', 'Media time processed');
+          progress.max = p.duration; progress.value = current; progress.setAttribute('aria-label', 'Media time processed');
+          article.append(progress, element(document, 'p', `${pct}% · ${formatDuration(current)} / ${formatDuration(p.duration)}`, 'job-progress muted'));
+        } else if (p.estimatedMediaBytes !== undefined && p.estimatedMediaBytes > 0 && (active.has(job.phase) || p.outputBytes > 0)) {
+          const done = Math.max(0, Math.min(p.outputBytes, p.estimatedMediaBytes));
+          const pct = Math.min(100, Math.max(0, Math.round((p.outputBytes / p.estimatedMediaBytes) * 100)));
+          const progress = element(document, 'progress') as HTMLProgressElement;
+          progress.max = p.estimatedMediaBytes; progress.value = done; progress.setAttribute('aria-label', 'Media bytes copied');
+          article.append(progress, element(document, 'p', `${pct}% · ${formatBytePair(done, p.estimatedMediaBytes)}`, 'job-progress muted'));
+        } else if (job.phase === 'resolving' || job.phase === 'processing' || job.phase === 'ready-to-save' || job.phase === 'saving') {
+          const progress = element(document, 'progress') as HTMLProgressElement;
+          progress.setAttribute('aria-label', 'Download progress');
           article.append(progress);
+          if (p.outputBytes > 0 || p.inputBytes > 0) {
+            const label = p.outputBytes > 0 ? `${formatBytes(p.outputBytes)} downloaded` : `${formatBytes(p.inputBytes)} read`;
+            article.append(element(document, 'p', label, 'job-progress muted'));
+          }
         }
         if (job.failure) {
           article.append(element(document, 'p', job.failure.message, 'error'));
