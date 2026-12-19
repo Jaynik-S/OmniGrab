@@ -169,8 +169,8 @@ export class ManifestProbe {
           const prefix = body.trimStart();
           const hls = prefix.startsWith('#EXTM3U');
           const dash = prefix.startsWith('<') && /<(?:[\w.-]+:)?MPD[\s>]/.test(prefix);
-          if (!job.ownerId && (dash || job.kind === 'dash' && !hls)) return parseDash(body, base);
-          return parseHls(body, base);
+          const parsed = !job.ownerId && (dash || job.kind === 'dash' && !hls) ? parseDash(body, base) : parseHls(body, base);
+          return base !== job.url ? { ...parsed, finalUrl: base } : parsed;
         };
         try {
           return await parseResponse(await this.fetcher(job.url, { credentials: 'include', signal: controller.signal, redirect: 'follow' }));

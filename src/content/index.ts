@@ -57,7 +57,11 @@ function resourceEntries(entries: PerformanceEntry[]) {
   enqueue(observations);
 }
 
-const media = observeMedia(document, location.href, enqueue);
+const media = observeMedia(document, location.href, enqueue, {
+  onElements(activeElementIds) {
+    void chrome.runtime.sendMessage({ type: 'prune-elements', activeElementIds }).catch(() => undefined);
+  },
+});
 resourceEntries(performance.getEntriesByType('resource'));
 if (typeof PerformanceObserver !== 'undefined') {
   try {
@@ -82,5 +86,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   media.rescan();
   resourcesSeen.clear();
   resourceEntries(performance.getEntriesByType('resource'));
-  sendResponse({ ok: true });
+  if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+  void flush().then(() => sendResponse({ ok: true }), () => sendResponse({ ok: true }));
+  return true;
 });

@@ -1,4 +1,4 @@
-import { classify, rejectedResponseReason } from './classify.ts';
+import { audioOnly, classify, rejectedResponseReason } from './classify.ts';
 import { normalizeUrl } from './identity.ts';
 import type { ChildManifest, ManifestInfo, MediaItem, Observation, ProbeJob, SegmentPattern, Snapshot, TabState, Variant } from './model.ts';
 import { matchesSegmentPattern, MAX_SEGMENT_PATTERNS, segmentPatternKey } from './segments.ts';
@@ -49,9 +49,73 @@ function mergeProvenance(tab: TabState, item: MediaItem, other: Pick<MediaItem, 
   item.firstSeen = Math.min(item.firstSeen, other.firstSeen);
   item.lastSeen = Math.max(item.lastSeen, other.lastSeen);
 }
+function urlPathKey(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? `${parsed.origin}${parsed.pathname}` : undefined;
+  } catch { return; }
+}
+function renditionTemplate(raw: string): { template: string; height: number } | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    const pattern = /(^|[-_/]|s)(2160|1440|1080|720|540|480|360|240|144)p(?=[-_./]|$)/i;
+    const match = pattern.exec(parsed.pathname);
+    if (!match) return;
+    const height = Number(match[2]);
+    const template = `${parsed.origin}${parsed.pathname.replace(pattern, '$1{H}p')}`;
+    return { template, height };
+  } catch { return; }
+}
+function renditionVariantId(raw: string, height?: number): string {
+  if (height) return `hls-rendition:${height}p`;
+  const path = urlPathKey(raw) ?? raw;
+  const leaf = path.slice(path.lastIndexOf('/') + 1).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80) || 'stream';
+  return `hls-rendition:${leaf}`;
+}
+function videoplaybackStreamKey(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (!/(?:^|\.)googlevideo\.com$/i.test(parsed.hostname) || !/(?:^|\/)videoplayback$/i.test(parsed.pathname)) return;
+    const id = parsed.searchParams.get('id');
+    const itag = parsed.searchParams.get('itag');
+    if (!id || !itag) return;
+    const mime = parsed.searchParams.get('mime') ?? '';
+    return `${id}:${itag}:${mime}`;
+  } catch { return; }
+}
+function sameDoc(a: MediaItem, b: MediaItem): boolean {
+  return a.documentIds.length > 0 && a.documentIds.some(id => b.documentIds.includes(id));
+}
+function isShortTransientSplash(item: MediaItem): boolean {
+  if (item.type !== 'direct' || !item.methods.includes('dom') || item.elementIds.length > 0 || audioOnly(item)) return false;
+  const shortDuration = item.duration !== undefined && item.duration > 0 && item.duration < 10;
+  const smallBytes = item.bytes !== undefined && item.bytes > 0 && item.bytes < 2_000_000;
+  return shortDuration || smallBytes;
+}
+function pruneTransientSplashes(tab: TabState, documentIds: string[]): boolean {
+  if (!documentIds.length) return false;
+  let changed = false;
+  const confirmedVideos = Object.values(tab.media).filter(item =>
+    item.status === 'confirmed' && ['direct', 'hls', 'dash'].includes(item.type) && !audioOnly(item) &&
+    !isShortTransientSplash(item) && item.documentIds.some(id => documentIds.includes(id)));
+  if (!confirmedVideos.length) return false;
+  for (const item of Object.values(tab.media)) {
+    if (item.documentIds.some(id => documentIds.includes(id)) && isShortTransientSplash(item)) {
+      delete tab.media[item.id];
+      changed = true;
+    }
+  }
+  return changed;
+}
 function ownsUrl(item: MediaItem, url: string): boolean {
-  return item.childUrls.includes(url) || item.segmentUrls.includes(url) ||
-    item.segmentPatterns?.some(pattern => matchesSegmentPattern(url, pattern)) === true;
+  if (item.childUrls.includes(url) || item.segmentUrls.includes(url) ||
+    item.segmentPatterns?.some(pattern => matchesSegmentPattern(url, pattern)) === true) return true;
+  if (!item.childUrls.length || !url.includes('?')) return false;
+  const pathKey = urlPathKey(url);
+  if (!pathKey) return false;
+  // Match child playlists when the player forwards auth/cache query params onto a query-less child URI.
+  return item.childUrls.some(child => !child.includes('?') && urlPathKey(child) === pathKey);
 }
 function mergeSegmentPatterns(tab: TabState, item: MediaItem, incoming: SegmentPattern[] | undefined): void {
   if (!incoming?.length) return;
@@ -130,6 +194,30 @@ export function removeFrame(s: Snapshot, tabId: number, frameId: number): Snapsh
   detachFrame(tab, frameId, s.revision + 1);
   return replace(s, tab);
 }
+export function pruneElements(s: Snapshot, tabId: number, frameId: number, documentId: string, activeElementIds: string[]): Snapshot {
+  const old = s.tabs[tabId];
+  if (!old || old.documents[frameId] !== documentId) return s;
+  const prefix = `${frameId}:`;
+  const active = new Set(activeElementIds.map(id => `${prefix}${id}`));
+  let changed = false;
+  let tab: TabState | undefined;
+  const ensure = () => (tab ??= structuredClone(old));
+  for (const existing of Object.values(old.media)) {
+    const stale = existing.elementIds.filter(id => id.startsWith(prefix) && !active.has(id));
+    if (!stale.length) continue;
+    const nextTab = ensure();
+    const item = nextTab.media[existing.id];
+    if (!item) continue;
+    item.elementIds = item.elementIds.filter(id => !id.startsWith(prefix) || active.has(id));
+    changed = true;
+    if (item.type === 'blob' && !item.elementIds.length) delete nextTab.media[item.id];
+  }
+  const hasTransient = Object.values((tab ?? old).media).some(item => item.documentIds.includes(documentId) && isShortTransientSplash(item));
+  if (hasTransient) {
+    if (pruneTransientSplashes(ensure(), [documentId])) changed = true;
+  }
+  return changed && tab ? replace(s, tab) : s;
+}
 export function removeTab(s: Snapshot, tabId: number): Snapshot {
   if (!s.tabs[tabId]) return s;
   const tabs = { ...s.tabs }; delete tabs[tabId];
@@ -168,6 +256,21 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   const classification = classify(o);
   const url = classification?.kind === 'blob' ? o.url : normalizeUrl(o.url);
   if (!url) return { state: s };
+  let aliasTarget: MediaItem | undefined;
+  if (!old.media[url]) {
+    if (from && from !== url) {
+      aliasTarget = Object.values(old.media).find(item => item.frameIds.includes(o.frameId) && item.redirects?.includes(from));
+    }
+    if (!aliasTarget && o.method === 'network' && classification?.kind === 'direct') {
+      const vpKey = videoplaybackStreamKey(url);
+      if (vpKey) {
+        aliasTarget = Object.values(old.media).find(item =>
+          item.type === 'direct' && item.frameIds.includes(o.frameId) &&
+          (!o.documentId || item.documentIds.includes(o.documentId)) &&
+          videoplaybackStreamKey(item.url) === vpKey);
+      }
+    }
+  }
   const owner = Object.values(old.media).find(m => m.url !== url && (ownsUrl(m, url) || from && ownsUrl(m, from)));
   const rejection = rejectedResponseReason(o);
   if (owner && o.method === 'adapter') return { state: s };
@@ -191,7 +294,7 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
     if (o.frameId === 0) tab.documentId = o.documentId;
   }
   const now = o.observedAt ?? Date.now();
-  const existing = tab.media[owner?.id ?? url];
+  const existing = tab.media[owner?.id ?? aliasTarget?.id ?? url];
   if (!existing && Object.keys(tab.media).length >= MAX_ITEMS) {
     const strength = (status: string, type: string) => status === 'confirmed' || status === 'unsupported' ? 3 : type === 'hls' || type === 'dash' ? 2 : 1;
     const incoming = strength(classification!.status, classification!.kind);
@@ -204,11 +307,12 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
   // The guard above guarantees classification for every newly created candidate.
   const item: MediaItem = existing ?? { id: url, url, instance: s.revision + 1, type: classification!.kind, status: classification!.status,
     methods: [], frameIds: [], documentIds: [], elementIds: [], firstSeen: now, lastSeen: now, variants: [], childUrls: [], segmentUrls: [], reason: classification!.reason };
+  if (aliasTarget && url !== item.url) item.redirects = unique(item.redirects ?? [], [url], 16);
   if (!owner && from && from !== url && classification) {
     const previous = tab.media[from];
-    if (!previous || !previous.methods.includes('network') && previous.frameIds.every(frame => frame === o.frameId)) {
+    if (!previous || previous.frameIds.every(frame => frame === o.frameId)) {
       item.redirects = unique(item.redirects ?? [], [from], 16);
-      if (previous) {
+      if (previous && previous.id !== item.id) {
         mergeProvenance(tab, item, previous);
         item.width ??= previous.width; item.height ??= previous.height;
         item.title ??= previous.title; item.poster ??= previous.poster;
@@ -246,6 +350,15 @@ export function ingest(s: Snapshot, o: Observation): { state: Snapshot; probe?: 
     if (value !== undefined) {
       if (typeof value === 'string' ? persistedText(value) : Number.isFinite(value)) Object.assign(item, { [key]: value });
       else dropped(tab, 1, 'value-limit');
+    }
+  }
+  if (o.method === 'dom' && o.role === 'current' && o.elementId && persistedText(`${o.frameId}:${o.elementId}`)) {
+    const elKey = `${o.frameId}:${o.elementId}`;
+    for (const other of Object.values(tab.media)) {
+      if (other.id === item.id || other.type !== 'blob' || !other.elementIds.includes(elKey)) continue;
+      if (o.documentId && other.documentIds.length && !other.documentIds.includes(o.documentId)) continue;
+      other.elementIds = other.elementIds.filter(id => id !== elKey);
+      if (!other.elementIds.length) delete tab.media[other.id];
     }
   }
   tab.media[item.id] = item; tab.updatedAt = now;
@@ -328,11 +441,71 @@ export function applyManifest(s: Snapshot, job: ProbeJob, info: ManifestInfo): S
       url: preferred.url, instance: s.revision + 1, status: 'observed', frameIds: [...item.frameIds],
     });
   }
+  if (info.finalUrl && info.finalUrl !== item.url) {
+    item.redirects = unique(item.redirects ?? [], [info.finalUrl], 16);
+    const redirected = tab.media[info.finalUrl];
+    if (redirected && redirected.id !== item.id) {
+      mergeProvenance(tab, item, redirected);
+      item.variants = mergeVariants(tab, item.variants, redirected.variants);
+      mergeReferences(tab, item, redirected);
+      mergeSegmentPatterns(tab, item, redirected.segmentPatterns);
+      item.protected = item.protected || redirected.protected === true;
+      item.live = mergeLive(item.live, redirected.live);
+      if (item.duration === undefined && redirected.duration !== undefined) item.duration = redirected.duration;
+      delete tab.media[redirected.id];
+    }
+  }
   const preview = !target.child && info.previewOnly || item.reason === 'preview-only';
   item.status = item.protected || preview ? 'unsupported' : 'confirmed';
   item.reason = item.protected ? 'protected-manifest' : preview ? 'preview-only' : info.truncated ? `variant-limit:${info.truncated}` : undefined;
   if (info.truncated) {
     dropped(tab, info.truncated, 'variant-limit');
+  }
+  // Deduplicate token-rotated sibling playlists and standalone renditions of the same stream template.
+  if (!target.child && item.status === 'confirmed') {
+    const itemPath = urlPathKey(item.url);
+    const itemRendition = renditionTemplate(item.url);
+    for (const other of Object.values(tab.media)) {
+      if (other.id === item.id || other.type !== item.type || other.status !== 'confirmed' || !sameDoc(item, other)) continue;
+      const otherPath = urlPathKey(other.url);
+      const sameDuration = item.duration !== undefined && other.duration !== undefined && Math.abs(item.duration - other.duration) <= 0.5;
+      const sameSegments = item.segmentUrls.length > 0 && other.segmentUrls.length === item.segmentUrls.length &&
+        item.segmentUrls[0] === other.segmentUrls[0] && item.segmentUrls[item.segmentUrls.length - 1] === other.segmentUrls[other.segmentUrls.length - 1];
+      if (itemPath && otherPath === itemPath && (sameSegments || sameDuration && item.segmentUrls.length === other.segmentUrls.length)) {
+        // Same playlist path re-fetched with a refreshed token: keep the fresher URL and merge metadata.
+        mergeProvenance(tab, item, other);
+        item.redirects = unique(item.redirects ?? [], [other.url, ...(other.redirects ?? [])], 16);
+        item.variants = mergeVariants(tab, item.variants, other.variants);
+        mergeReferences(tab, item, other);
+        mergeSegmentPatterns(tab, item, other.segmentPatterns);
+        item.protected = item.protected || other.protected === true;
+        item.live = mergeLive(item.live, other.live);
+        delete tab.media[other.id];
+        continue;
+      }
+      const otherRendition = itemRendition && renditionTemplate(other.url);
+      const standaloneHls = item.type === 'hls' && item.live === false && other.live === false &&
+        sameDuration && item.segmentUrls.length > 0 && itemRendition && otherRendition &&
+        itemRendition.template === otherRendition.template && itemPath !== otherPath;
+      if (!standaloneHls) continue;
+      const otherStandalone = other.variants.length === 0 && other.segmentUrls.length > 0 && Math.abs(other.segmentUrls.length - item.segmentUrls.length) <= 1;
+      const otherGrouped = other.variants.length > 0 && other.variants.every(v => v.kind === 'video' && v.url && renditionTemplate(v.url)?.template === itemRendition.template);
+      if (!otherStandalone && !otherGrouped) continue;
+      // Group standalone renditions matching the same stream template (e.g. 1080p + 720p) into one HLS item.
+      const incomingVariant: Variant = { id: renditionVariantId(item.url, itemRendition.height), kind: 'video', url: item.url, height: itemRendition.height };
+      const existingVariants: Variant[] = other.variants.length ? other.variants : [
+        { id: renditionVariantId(other.url, otherRendition.height), kind: 'video', url: other.url, height: otherRendition.height },
+      ];
+      mergeProvenance(tab, other, item);
+      other.variants = mergeVariants(tab, [...existingVariants, incomingVariant], []);
+      mergeReferences(tab, other, { childUrls: [other.url, item.url, ...item.childUrls], segmentUrls: item.segmentUrls });
+      mergeSegmentPatterns(tab, other, item.segmentPatterns);
+      other.protected = other.protected || item.protected === true;
+      other.live = mergeLive(other.live, item.live);
+      delete tab.media[item.id];
+      break;
+    }
+    pruneTransientSplashes(tab, item.documentIds);
   }
   return replace(s, tab);
 }

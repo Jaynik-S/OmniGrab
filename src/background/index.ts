@@ -1,5 +1,5 @@
 import type { Observation, Snapshot } from '../core/model.ts';
-import { bindDocument, navigate, removeTab, retryManifests } from '../core/reducer.ts';
+import { bindDocument, navigate, pruneElements, removeFrame, removeTab, retryManifests } from '../core/reducer.ts';
 import { DetectionStore } from './store.ts';
 import { ManifestProbe } from './manifest-probe.ts';
 import { createPageManifestFetcher } from './page-manifest.ts';
@@ -162,8 +162,22 @@ async function message(raw: unknown, sender: chrome.runtime.MessageSender) {
     if (m.type === 'download-start') return downloads.start(m.request as DownloadStartRequest);
     if (m.type === 'download-cancel' && typeof m.jobId === 'string') return downloads.cancel(m.jobId);
     if (m.type === 'download-retry' && typeof m.jobId === 'string' && typeof m.requestId === 'string') return downloads.retry(m.jobId, m.requestId);
+    if (m.type === 'download-clear-history') return downloads.clearHistory();
     if (m.type === 'download-snapshot') return downloads.snapshot();
     return { ok: false, error: { code: 'download-message-invalid', message: 'Invalid download request' } };
+  }
+  if (m.type === 'prune-elements') {
+    const tabId = sender.tab?.id; const frameId = sender.frameId ?? 0;
+    if (tabId === undefined || !sender.documentId || !Array.isArray(m.activeElementIds) || m.activeElementIds.length > 400)
+      throw new Error('Invalid prune-elements sender or payload');
+    const activeIds = m.activeElementIds.filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 128);
+    const token = lifecycle.capture(tabId, frameId);
+    if (!token) return { ignored: 'navigation-pending' };
+    const frame = await chrome.webNavigation.getFrame({ tabId, frameId });
+    if (!lifecycle.current(token) || frame?.documentId !== sender.documentId || sender.documentLifecycle && sender.documentLifecycle !== 'active')
+      return { ignored: 'stale-document' };
+    await store.dispatch(s => lifecycle.current(token) ? pruneElements(s, tabId, frameId, sender.documentId!, activeIds) : s);
+    return { ok: true };
   }
   if (m.type === 'observe') {
     const tabId = sender.tab?.id; const frameId = sender.frameId ?? 0;
@@ -185,6 +199,22 @@ async function message(raw: unknown, sender: chrome.runtime.MessageSender) {
   const tabId = Number(m.tabId);
   if (m.type === 'snapshot') { const state = await store.read(); return { tab: state.tabs[tabId], revision: state.revision, error: store.error }; }
   if (m.type === 'rescan') {
+    if (typeof chrome.webNavigation.getAllFrames === 'function') {
+      const frames = await chrome.webNavigation.getAllFrames({ tabId }).catch(() => undefined);
+      if (frames) {
+        const live = new Set(frames.map(f => f.frameId));
+        await store.dispatch(s => {
+          const tab = s.tabs[tabId];
+          if (!tab) return s;
+          let next = s;
+          for (const frameKey of Object.keys(tab.documents)) {
+            const fid = Number(frameKey);
+            if (fid > 0 && !live.has(fid)) next = removeFrame(next, tabId, fid);
+          }
+          return next;
+        });
+      }
+    }
     await store.dispatch(s => retryManifests(s, tabId));
     void probes.recover().catch(report);
     await chrome.tabs.sendMessage(tabId, { type: 'rescan' });

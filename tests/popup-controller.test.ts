@@ -37,6 +37,9 @@ test('popup subscribes to separate job metadata without a snapshot feedback loop
         changed({ downloadState: { newValue: { version: 1, jobs: [{ ...saved, phase: 'complete' }] } } }, 'local');
         return { ok: true, job: { ...saved, phase: 'canceled' } };
       }
+      if (message.type === 'download-clear-history') {
+        return { ok: true, jobs: [], clearedIds: [saved.id], clearedRequestIds: [saved.requestId] };
+      }
       if (message.type === 'snapshot') {
         if (message.tabId === 7 && delayOld) return new Promise(resolve => { delayed = resolve; });
         return { tab: tabs[message.tabId], revision: 1 };
@@ -68,6 +71,10 @@ test('popup subscribes to separate job metadata without a snapshot feedback loop
     delayed!({ tab: tabs[7], revision: 50 }); await settle();
     assert.equal(document.querySelector('.context h2')?.textContent, 'New active tab', 'old reads must not replace the active tab');
     assert.match(document.querySelector('.download-jobs')!.textContent!, /Earlier \/ other source/);
+    changed({ downloadState: { newValue: { version: 1, jobs: [{ ...saved, phase: 'complete' }] } } }, 'local'); await settle();
+    document.querySelector<HTMLButtonElement>('.download-clear')!.click(); await settle();
+    assert.equal(calls.filter(m => m.type === 'download-clear-history').length, 1);
+    assert.equal(document.querySelector('.download-jobs'), null);
   } finally {
     for (const [key, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);

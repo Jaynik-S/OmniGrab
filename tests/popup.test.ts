@@ -568,3 +568,57 @@ test('the selected source shows the last failure beside Download until a new att
   refresh();
   assert.equal(message(),'');
 });
+
+test('Clear button in downloads dropdown clears finished history and resets cleared start intents', async () => {
+  const { source, tab, record } = repeatSource();
+  const { target } = render([source]);
+  const memory = new Map<string, string>();
+  const intentStorage = { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); } };
+  let jobs: DownloadJob[] = [];
+  let clearedCalls = 0;
+  const options = {
+    get jobs() { return jobs; },
+    intentStorage,
+    start: async (req: DownloadStartRequest) => {
+      const done = record('done-1', 'complete');
+      done.requestId = req.requestId;
+      jobs = [done];
+      return { ok: true as const, job: done };
+    },
+    clearHistory: async () => {
+      clearedCalls++;
+      const settled = jobs.filter(j => j.phase === 'complete' || j.phase === 'failed');
+      const remaining = jobs.filter(j => j.phase !== 'complete' && j.phase !== 'failed');
+      jobs = remaining;
+      return {
+        ok: true as const,
+        jobs: remaining,
+        clearedIds: settled.map(j => j.id),
+        clearedRequestIds: settled.map(j => j.requestId),
+      };
+    },
+  };
+  const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+  refresh();
+  target.querySelector<HTMLButtonElement>('.download-start')!.click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  refresh();
+  assert.equal(target.querySelector<HTMLButtonElement>('.download-start')!.textContent, 'Download again');
+  const active = record('active-1', 'processing');
+  jobs = [...jobs, active];
+  refresh();
+  const clearBtn = target.querySelector<HTMLButtonElement>('.download-clear')!;
+  assert.ok(clearBtn, 'Clear button renders when settled downloads exist');
+  clearBtn.click();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  refresh();
+  assert.equal(clearedCalls, 1);
+  assert.deepEqual(jobs.map(j => j.id), ['job-active-1']);
+  assert.equal(target.querySelector('.download-clear'), null, 'Clear button hides when only active downloads remain');
+  // Once the active job finishes/is gone, the previously cleared source can be downloaded fresh.
+  jobs = [];
+  refresh();
+  const startBtn = target.querySelector<HTMLButtonElement>('.download-start')!;
+  assert.equal(startBtn.disabled, false);
+  assert.equal(startBtn.textContent, 'Download');
+});

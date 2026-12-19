@@ -1,7 +1,7 @@
 import type { MediaItem, TabState } from '../core/model.ts';
 import { directMp4 } from '../core/classify.ts';
 import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
-import type { JobOutcome } from '../downloads/coordinator.ts';
+import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
 
 const stages: Record<DownloadFailureStage, string> = {
@@ -15,6 +15,7 @@ export interface DownloadViewOptions {
   start(request: DownloadStartRequest): Promise<JobOutcome>;
   cancel?(jobId: string): Promise<JobOutcome>;
   retry?(jobId: string, requestId: string): Promise<JobOutcome>;
+  clearHistory?(): Promise<ClearHistoryOutcome>;
   /** Small, bounded intent metadata survives a popup closing during a lost RPC response. */
   intentStorage?: Pick<Storage, 'getItem' | 'setItem'>;
 }
@@ -192,6 +193,49 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       const counts = [running && `${running} active`, failed && `${failed} failed`].filter(Boolean);
       summary.append(element(document, 'span', counts.join(' · ') || String(options.jobs.length)));
       section.append(summary);
+      const clearable = options.jobs.filter(safelySettled).length;
+      if (options.clearHistory && clearable > 0) {
+        const clearKey = 'downloads:clear';
+        const bar = element(document, 'div', undefined, 'download-jobs-bar');
+        const meta = running ? `${running} active · ${clearable} finished` : `${clearable} finished`;
+        bar.append(element(document, 'span', meta, 'download-jobs-meta'));
+        const clearButton = element(document, 'button', state.pending.has(clearKey) ? 'Clearing…' : 'Clear', 'download-clear') as HTMLButtonElement;
+        clearButton.type = 'button';
+        clearButton.dataset.control = clearKey;
+        clearButton.setAttribute('aria-label', 'Clear finished downloads');
+        clearButton.disabled = state.pending.has(clearKey);
+        clearButton.addEventListener('click', () => {
+          if (clearButton.disabled || state.pending.has(clearKey)) return;
+          state.pending.add(clearKey);
+          state.errors.delete(clearKey);
+          state.redraw();
+          void options.clearHistory!().then(outcome => {
+            if (outcome.ok) {
+              const clearedJobIds = new Set(outcome.clearedIds);
+              const clearedReqIds = new Set(outcome.clearedRequestIds);
+              const kept: Intent[] = [];
+              for (const entry of state.intents) {
+                const matched = (entry.jobId && clearedJobIds.has(entry.jobId)) || clearedReqIds.has(entry.id);
+                if (matched) state.accepted.delete(entry.key);
+                else kept.push(entry);
+              }
+              if (kept.length !== state.intents.length) {
+                state.intents = kept;
+                persistIntents(state, options);
+              }
+            } else {
+              state.errors.set(clearKey, `${outcome.error.code}: ${outcome.error.message}`);
+            }
+          }, () => {
+            state.errors.set(clearKey, 'Could not clear download history. Try again.');
+          }).finally(() => {
+            state.pending.delete(clearKey);
+            state.redraw();
+          });
+        });
+        bar.append(clearButton);
+        section.append(bar, feedback(document, state, clearKey));
+      }
       // A history record always owns its immutable selection, including after navigation or tab changes.
       const jobs = [...options.jobs].sort((a, b) => b.createdAt - a.createdAt);
       if (!jobs.length) section.append(element(document, 'p', 'No downloads yet.', 'muted'));

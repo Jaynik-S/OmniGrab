@@ -29,18 +29,40 @@ test('previews follow the player document and never use protected or replaced so
   assert.equal(previewTarget(tab, item, true), undefined);
 });
 
-test('blob previews need one matching player and one stream in the same document', () => {
+test('blob previews match an unambiguous player in the same document and reject conflicts', () => {
   const { tab, item } = fixture();
   item.elementIds = [];
   const url = 'blob:https://example.test/video';
   const player: MediaItem = { ...item, id: url, url, type: 'blob', elementIds: ['3:media-1'] };
   tab.media[url] = player;
   assert.deepEqual(previewTarget(tab, item, true)?.request.urls, [url]);
+  // An unrelated second video (singleVideo=false) still allows unique duration-matched blob preview.
+  assert.deepEqual(previewTarget(tab, item, false)?.request.urls, [url]);
+  // A rival unlinked stream with matching duration is ambiguous and must not borrow the blob.
+  tab.media['https://example.test/rival.m3u8'] = { ...item, id: 'https://example.test/rival.m3u8', url: 'https://example.test/rival.m3u8' };
   assert.equal(previewTarget(tab, item, false), undefined);
+  delete tab.media['https://example.test/rival.m3u8'];
   assert.equal(previewTarget(tab, { ...item, duration: 23 }, true), undefined);
   assert.equal(previewTarget(tab, { ...item, type: 'direct' }, true), undefined);
   tab.media.second = { ...player, id: 'second' };
   assert.equal(previewTarget(tab, item, true), undefined);
+});
+
+test('previews fall back to top-frame page thumbnails for a single unlinked video and newest element first', () => {
+  const { tab, item } = fixture();
+  item.elementIds = ['3:media-1', '3:media-2'];
+  const multi = previewTarget(tab, item, false)!;
+  assert.equal(multi.request.elementId, 'media-2');
+  assert.deepEqual(multi.request.elementIds, ['media-2', 'media-1']);
+
+  tab.documents['0'] = 'top-doc';
+  const unlinked: MediaItem = { ...item, id: 'https://example.test/live.m3u8', url: 'https://example.test/live.m3u8',
+    duration: undefined, elementIds: [], documentIds: ['top-doc'], frameIds: [0] };
+  tab.media[unlinked.id] = unlinked;
+  const fallback = previewTarget(tab, unlinked, true)!;
+  assert.equal(fallback.documentId, 'top-doc');
+  assert.equal(fallback.request.allowPageThumbnail, true);
+  assert.equal(previewTarget(tab, unlinked, false), undefined);
 });
 
 test('Dusk preserves light and dark edges and applies repeatable grain', () => {

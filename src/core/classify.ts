@@ -10,6 +10,16 @@ const fragment = /\.(?:m4s|ts|m2ts|cmfv|cmfa|m4f|m4vfrag)$/i;
 const nonMedia = /^(?:text\/(?:html|css|javascript)|image\/|application\/(?:json|javascript|pdf|xhtml\+xml))/;
 const mimeOf = (o: Observation) => o.mime?.split(';', 1)[0].trim().toLowerCase();
 
+function chunkQuery(url: URL): boolean {
+  const range = url.searchParams.get('range');
+  if (range && /^\d+-\d+$/.test(range)) return true;
+  const start = url.searchParams.get('bytestart');
+  const end = url.searchParams.get('byteend');
+  if (start && end && /^\d+$/.test(start) && /^\d+$/.test(end)) return true;
+  if (/(?:^|\/)videoplayback$/i.test(url.pathname) && url.searchParams.has('sq')) return true;
+  return false;
+}
+
 export function mediaPath(path: string): boolean {
   return !part.test(path) && (directFile.test(path) || /\.(?:m3u8|mpd)$/i.test(path));
 }
@@ -79,7 +89,7 @@ export function classify(o: Observation): Classification | undefined {
 
   const positive = (n?: number) => n !== undefined && Number.isFinite(n) && n > 0;
   const loaded = o.method === 'dom' && o.role !== 'alternative' && (positive(o.duration) || positive(o.width) && positive(o.height));
-  if (part.test(path) && !loaded) return;
+  if ((part.test(path) || chunkQuery(url)) && !loaded) return;
   const mediaMime = /^(?:(?:video|audio)\/[^/]+|application\/(?:ogg|mp4|webm|x-matroska))$/.test(mime);
   const generic = !mime || mime === 'application/octet-stream' || mime === 'binary/octet-stream';
   const named = directFile.test(o.filename ?? '');
