@@ -37,7 +37,7 @@ export interface RemuxProgress {
 export interface RemuxResult {
   bytes: number; duration: number;
   video: { codec: string; width: number; height: number };
-  audio: { codec: string; channels: number; sampleRate: number };
+  audio?: { codec: string; channels: number; sampleRate: number };
 }
 export type DownloadPhase = 'queued' | 'resolving' | 'processing' | 'ready-to-save' | 'saving' |
   'complete' | 'failed' | 'canceled' | 'interrupted';
