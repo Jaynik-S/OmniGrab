@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/images/omnigrab-logo.png" alt="OmniGrab mascot logo" width="120" height="120">
   <h1>OmniGrab</h1>
-  <p><strong>Detect page media and save HLS streams or direct MP4s straight from Chrome—no companion app, no re-encoding.</strong></p>
+  <p><strong>A free, reliable Chrome extension for detecting page media and saving HLS streams or direct MP4s—no companion app, no paywalls, no re-encoding.</strong></p>
   <p>
     <img src="https://img.shields.io/badge/Chrome-120%2B-30483e?style=flat-square&logo=googlechrome&logoColor=c7e699" alt="Chrome 120+">
     <img src="https://img.shields.io/badge/Manifest-V3-30483e?style=flat-square&labelColor=1e342c" alt="Manifest V3">
@@ -13,13 +13,16 @@
 
 ## Overview
 
-OmniGrab is a Chrome Manifest V3 extension that discovers media playing on the active tab and saves supported **HLS VOD streams** and **direct MP4 files** directly through Chrome's Downloads manager.
+OmniGrab is a free, self-contained Chrome Manifest V3 extension that discovers media playing on the active tab and saves supported **HLS VOD streams** and **direct MP4 files** straight through Chrome's Downloads manager.
+
+It is built as a practical, no-cost alternative to **Video DownloadHelper** and other popular paid or freemium browser downloaders (such as FetchV Pro, CocoCut Pro, or Stream Recorder Pro) that lock HLS saving behind licenses, companion binaries, watermarks, or daily download limits.
 
 ### Why OmniGrab?
 
-- **100% in-browser, zero companion app:** HLS video and audio are remuxed into a standard MP4 inside a dedicated Web Worker using [Mediabunny](https://github.com/Vanilagy/mediabunny) and Chrome's Origin Private File System (OPFS). Original encoded packets are copied without re-encoding.
+- **Free & unrestricted:** No accounts, no license keys, no watermarks, no download quotas, and no upsells—just load the extension and save supported videos.
+- **100% in-browser, zero companion app:** Unlike tools that require installing a separate native helper executable, OmniGrab remuxes HLS video and audio into a standard MP4 inside a dedicated Web Worker using [Mediabunny](https://github.com/Vanilagy/mediabunny) and Chrome's Origin Private File System (OPFS). Original encoded packets are copied without re-encoding.
+- **Reliable, verified downloads:** Checks browser storage budgets before starting, validates staged MP4 files before saving, automatically retries transient HLS segment reads, and persists job state across popup closures and service-worker restarts.
 - **Non-intrusive hybrid detection:** Combines `chrome.webRequest` metadata, isolated-world DOM and open shadow-root scanning, Resource Timing, page declarations, and bounded manifest probing—without monkey-patching page JavaScript, intercepting MSE buffers, or auto-playing media.
-- **Verified, resilient downloads:** Checks browser storage budgets before starting, validates staged MP4 files before saving, automatically retries transient HLS segment reads, and persists job state across popup closures and service-worker restarts.
 - **Local-only Dusk previews:** Video thumbnails are generated locally in memory from page posters or already-decoded player frames with a pine-and-paper Dusk filter—no external APIs, no uploads, and no disk cache.
 
 ---
