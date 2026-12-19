@@ -132,6 +132,66 @@ test('watches media in newly inserted shadow trees and stops reporting after dis
   assert.equal(batches.length, count);
 });
 
+function attachLateShadow(host: Element, html: string): ShadowRoot {
+  // linkedom's document MutationObserver fires for mutations on any element owned by that document,
+  // including shadow trees and disconnected nodes, so construct the shadow root from a separate document.
+  const carrier = fixture('').createElement('div');
+  const shadow = carrier.attachShadow({ mode: 'open' });
+  shadow.innerHTML = html;
+  Object.defineProperty(shadow, 'host', { value: host, configurable: true });
+  Object.defineProperty(host, 'shadowRoot', { value: shadow, configurable: true });
+  return shadow;
+}
+
+test('default observeMedia disables periodic sweeping while visibilitychange and rescan discover late shadow roots', async t => {
+  const setIntervalMock = t.mock.method(globalThis, 'setInterval');
+  const document = fixture('<div id="host-a"></div><div id="host-b"></div>');
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  const batches: ReturnType<typeof collectMedia>[] = [];
+  const observer = observeMedia(document, pageUrl, batch => batches.push(batch), { delay: 0 });
+  try {
+    assert.equal(setIntervalMock.mock.callCount(), 0);
+    attachLateShadow(document.querySelector('#host-a')!, '<video src="/late-visible.mp4"></video>');
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(batches.flat().length, 0);
+
+    // Hidden visibilitychange must not trigger a scan.
+    document.dispatchEvent(new (document.defaultView!.Event)('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(batches.flat().length, 0);
+
+    // Visible visibilitychange discovers the late shadow root.
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new (document.defaultView!.Event)('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(batches.flat().some(item => item.url.endsWith('/late-visible.mp4')));
+
+    // Explicit rescan discovers another late shadow root synchronously.
+    attachLateShadow(document.querySelector('#host-b')!, '<video src="/late-rescan.mp4"></video>');
+    observer.rescan();
+    assert.ok(batches.flat().some(item => item.url.endsWith('/late-rescan.mp4')));
+  } finally { observer.disconnect(); }
+});
+
+test('opt-in sweepInterval discovers late shadow roots and stops cleanly on disconnect', async t => {
+  const clearIntervalMock = t.mock.method(globalThis, 'clearInterval');
+  const document = fixture('<div id="host-a"></div><div id="host-b"></div>');
+  const batches: ReturnType<typeof collectMedia>[] = [];
+  const observer = observeMedia(document, pageUrl, batch => batches.push(batch), { delay: 0, sweepInterval: 20 });
+  try {
+    attachLateShadow(document.querySelector('#host-a')!, '<video src="/swept.mp4"></video>');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.ok(batches.flat().some(item => item.url.endsWith('/swept.mp4')));
+
+    observer.disconnect();
+    assert.equal(clearIntervalMock.mock.callCount(), 1);
+    const count = batches.length;
+    attachLateShadow(document.querySelector('#host-b')!, '<video src="/after-disconnect-sweep.mp4"></video>');
+    await new Promise(resolve => setTimeout(resolve, 60));
+    assert.equal(batches.length, count);
+  } finally { observer.disconnect(); }
+});
+
 test('popup renders page claims as text and exposes metadata, variants, copy and diagnostics', () => {
   const document = fixture('<main id="results"></main>');
   const target = document.querySelector<HTMLElement>('#results')!;
