@@ -1,6 +1,6 @@
 # OmniGrab detection reassessment
 
-The December 2026 comparison used Video DownloadHelper 10.7.9.2 from the installed Chrome package and the local unpacked build of OmniGrab. [Compact results](rea-evidence/engine-refactor.json) include the bundle digests, fixture names, observed source types, repetition counts, lifecycle checks and native popup results. The original reports in this directory describe earlier builds.
+The December 2026 comparison used Video DownloadHelper 10.7.9.2 from the installed Chrome package and the local unpacked build of OmniGrab. The raw compact results JSON (archived outside the repository and gitignored under `docs/rea-evidence/`) recorded the bundle digests, fixture names, observed source types, repetition counts, lifecycle checks and native popup results. The original reports in this directory describe earlier builds.
 
 ## What the installed package showed
 
@@ -63,4 +63,4 @@ node tests/content-browser.mjs
 node tests/popup-browser.mjs --repeat-settled
 ```
 
-The comparison script also accepts `--cases=all`. The raw local files contain URLs and screenshots. Keep them in the ignored cache. Only the compact, URL-free observations are committed.
+The comparison script also accepts `--cases=all`. The raw local files contain URLs and screenshots; keep them in the ignored cache (`docs/rea-evidence/` and `.cache/` are gitignored and excluded from the repository).

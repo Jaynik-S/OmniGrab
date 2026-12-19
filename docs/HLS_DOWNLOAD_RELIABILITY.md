@@ -36,13 +36,13 @@ No dependencies, permissions, or native helper were added. Mediabunny remains th
 
 ## Verification status
 
-Baselines were captured before production edits. See [compact receipts](rea-evidence/hls-reliability/reproductions-and-engine.json).
+Baselines were captured before production edits (the raw JSON receipts are archived outside the repository and gitignored under `docs/rea-evidence/`).
 
 The automated gate passes 407 tests, TypeScript, and the 17-file build/license audit. The independent long engine control passes: 3,424.021333 seconds, 21,568,409 bytes, 102,720 H.264 packets, 160,501 AAC packets, full audio/video decode exit 0, finalization, and temporary-file cleanup. This proves engine/OPFS behavior, not a Chrome popup save.
 
 The complete extension matrix passes in an isolated Chrome 153 profile. The real popup starts the long download; Chrome saves `native-long-5704.mp4` with the requested basename. The file contains 3,424.021333 seconds of audio/video, is 21,568,409 bytes, and passes full FFmpeg decoding. Chrome playback advances at 1, 1,712, and 3,422 seconds without a media error.
 
-All 856 source segments and the initialization object have complete successful responses. One HTTP 503 and one late truncated response are recovered. Independently computed encoded-stream hashes match the engine-only control; whole-file hashes differ because creation timestamps differ. See the [native acceptance receipt](rea-evidence/hls-reliability/native-acceptance.json).
+All 856 source segments and the initialization object have complete successful responses. One HTTP 503 and one late truncated response are recovered. Independently computed encoded-stream hashes match the engine-only control; whole-file hashes differ because creation timestamps differ (the raw native acceptance receipt JSON is archived outside the repository and gitignored under `docs/rea-evidence/`).
 
 | Required scenario | Observed result |
 | --- | --- |
@@ -55,7 +55,7 @@ All 856 source segments and the initialization object have complete successful r
 | Multiple queued downloads | One active and two queued jobs all complete in FIFO order |
 | Zero-byte queue after cleanup error | A one-shot filesystem failure recovers without a manual reconciliation call |
 
-The existing native lifecycle suite also passes 10 controls, including popup closure, actual service-worker stop/wake, physical socket cancellation, worker/offscreen loss, and uncertain Chrome saves without duplicate replay. Four startup-crash controls pass, including real worker stops before/after page attachment. Stopped-event history proves the stop even when recovery wakes the worker before the next status poll. See [lifecycle regression receipts](rea-evidence/hls-reliability/lifecycle-regressions.json).
+The existing native lifecycle suite also passes 10 controls, including popup closure, actual service-worker stop/wake, physical socket cancellation, worker/offscreen loss, and uncertain Chrome saves without duplicate replay. Four startup-crash controls pass, including real worker stops before/after page attachment. Stopped-event history proves the stop even when recovery wakes the worker before the next status poll (the raw lifecycle regression receipt JSON is archived outside the repository and gitignored under `docs/rea-evidence/`).
 
 The native harness reads storage while waiting for queue recovery; its polling does not call reconciliation. Fault hooks exist only in its copied test extension. Unit/composition regressions cover exhausted retry limits, abort during backoff, fatal validation, fixed-code messaging across direct/page routes, cache/queue bounds, unresponsive cancellation, heartbeat-only stalls, cleanup failures, and safe Retry availability.
 
