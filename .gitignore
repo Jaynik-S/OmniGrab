@@ -2,8 +2,12 @@ node_modules/
 dist/
 .cache/
 .superpowers/
-.impeccable/questions/
-test-results/
-*.log
-rea-video-capture.json
 .impeccable/
+test-results/
+docs/rea-evidence/
+rea-video-capture.json
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db

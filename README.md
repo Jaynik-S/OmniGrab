@@ -1,83 +1,202 @@
-# <img src="docs/images/omnigrab-logo.png" alt="OmniGrab logo" width="100" height="100" align="absmiddle"> OmniGrab
+<div align="center">
+  <img src="docs/images/omnigrab-logo.png" alt="OmniGrab mascot logo" width="120" height="120">
+  <h1>OmniGrab</h1>
+  <p><strong>A free, reliable Chrome extension for detecting page media and saving HLS streams or direct MP4s—no companion app, no paywalls, no re-encoding.</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Chrome-120%2B-30483e?style=flat-square&logo=googlechrome&logoColor=c7e699" alt="Chrome 120+">
+    <img src="https://img.shields.io/badge/Manifest-V3-30483e?style=flat-square&labelColor=1e342c" alt="Manifest V3">
+    <img src="https://img.shields.io/badge/Node.js-24%2B-30483e?style=flat-square&logo=nodedotjs&logoColor=c7e699" alt="Node.js 24+">
+  </p>
+</div>
 
-## 📖 Project overview
+---
 
-OmniGrab is a Chrome extension that finds media on the current page and saves supported HLS videos and direct MP4 files. It combines network observations, page media elements, Resource Timing, and manifest parsing to identify sources and available qualities.
+## Overview
 
-Downloads run entirely in the browser. OmniGrab remuxes supported HLS video and audio into MP4 without re-encoding. For direct MP4s it copies the original bytes and checks the staged file before saving. No native companion app is required.
+OmniGrab is a free, self-contained Chrome Manifest V3 extension that discovers media playing on the active tab and saves supported **HLS VOD streams** and **direct MP4 files** straight through Chrome's Downloads manager.
 
-## ✨ Features
+It is built as a practical, no-cost alternative to **Video DownloadHelper** and other popular paid or freemium browser downloaders (such as FetchV Pro, CocoCut Pro, or Stream Recorder Pro) that lock HLS saving behind licenses, companion binaries, watermarks, or daily download limits.
 
-- Detect direct media files, HLS playlists, and DASH manifests.
-- Show available qualities, duration, dimensions, and source evidence when available.
-- Save a direct MP4 or select an HLS quality and edit the output filename.
-- Track downloads across popup closure, with cancel, retry, and download-again controls.
-- Copy source URLs and inspect technical details on demand.
-- Rescan dynamic pages and media inside frames and open shadow roots.
+### Why OmniGrab?
+
+- **Free & unrestricted:** No accounts, no license keys, no watermarks, no download quotas, and no upsells—just load the extension and save supported videos.
+- **100% in-browser, zero companion app:** Unlike tools that require installing a separate native helper executable, OmniGrab remuxes HLS video and audio into a standard MP4 inside a dedicated Web Worker using [Mediabunny](https://github.com/Vanilagy/mediabunny) and Chrome's Origin Private File System (OPFS). Original encoded packets are copied without re-encoding.
+- **Reliable, verified downloads:** Checks browser storage budgets before starting, validates staged MP4 files before saving, automatically retries transient HLS segment reads, and persists job state across popup closures and service-worker restarts.
+- **Non-intrusive hybrid detection:** Combines `chrome.webRequest` metadata, isolated-world DOM and open shadow-root scanning, Resource Timing, page declarations, and bounded manifest probing—without monkey-patching page JavaScript, intercepting MSE buffers, or auto-playing media.
+- **Local-only Dusk previews:** Video thumbnails are generated locally in memory from page posters or already-decoded player frames with a pine-and-paper Dusk filter—no external APIs, no uploads, and no disk cache.
+
+---
+
+## Visuals
 
 <p align="center">
-  <img src="docs/images/omnigrab-demo.png" alt="OmniGrab Dusk popup with playback guidance, Rescan and collapsed Diagnostics" width="320">
+  <img src="docs/images/omnigrab-demo.png" alt="OmniGrab Dusk popup ready state with Rescan and collapsed Diagnostics" width="320">
 </p>
 
-*Demo screenshot: the popup before a video source has been detected.*
+<p align="center">
+  <em>Empty / ready state before a video starts playing on the active tab.</em>
+</p>
 
-## 📦 Install locally
+> [!NOTE]
+> **Screenshots to add:** Capture these states against a test page in the Dusk popup and save them under `docs/images/` to complete the showcase:
+> - `docs/images/omnigrab-detected.png` — Detected HLS or MP4 video card showing the Dusk preview thumbnail, duration, quality selector, **Rename** toggle, and **Download** button.
+> - `docs/images/omnigrab-downloads.png` — Expanded **Downloads** dropdown showing active progress, **Saved by Chrome** status, and **Clear** / **Cancel** / **Retry** controls.
 
-Requires **Node.js 24+**, **npm**, and **Chrome 120+**.
+---
 
-```powershell
-npm.cmd ci
-npm.cmd run check
-```
+## Key Features & Use Cases
 
-On macOS or Linux, use `npm` in place of `npm.cmd`.
+### Capabilities
 
-1. Open `chrome://extensions` and enable **Developer mode**.
-2. Click **Load unpacked** and select the generated `dist` folder.
-3. Pin OmniGrab from Chrome's Extensions menu.
-4. Reload existing webpage tabs so the content scripts can start.
+- **Multi-source media discovery:** Detects direct MP4/WebM files, HLS (`.m3u8`) master/media playlists, and DASH (`.mpd`) manifests across the main page, iframes, open shadow roots, and dynamic SPAs.
+- **Quality selection & custom filenames:** Pick an HLS rendition (e.g., `1080p`, `720p`) and expand **Rename** to customize the `.mp4` filename before downloading.
+- **Lossless HLS-to-MP4 remuxing & verified MP4 copy:** Remuxes clear H.264 + AAC HLS streams with normalized MP4 timing, or streams original bytes for direct MP4s and validates the staged file before handing it to Chrome.
+- **Persistent download tracking:** Close the popup while downloads run. Reopen **Downloads** to monitor progress, **Cancel**, **Retry** failed jobs, **Download again**, or **Clear** finished history.
+- **Inspectable metadata & diagnostics:** Expand **Source details** to copy exact URLs, inspect variants/MIME types/frame provenance, or open **Diagnostics** to review tab generation, dropped counts, and discovery errors.
 
-After changing extension code, run `npm.cmd run build`, reload the extension, and reload the webpage.
+### Supported Media
 
-## 🚀 How to use
-
-1. Open a video page and start playback so Chrome requests the media.
-2. Open OmniGrab. Use **Rescan** if the source has not appeared.
-3. Identify the video by preview and duration. Open **Source details** for the URL and technical information. Choose a quality when available.
-4. Use **Rename** to edit the filename if needed. Click **Download** and keep the originating page open. You can close the popup and reopen **Downloads** to check progress or cancel.
-5. Wait for **Saved by Chrome**, then find the MP4 in Chrome's downloads. Use **Retry** after a failed attempt, or **Download again** for another copy.
-
-Refreshing or navigating the page clears its earlier failed/interrupted downloads once cleanup finishes. Saved history and other tabs are preserved. Downloads still active in Chrome retain their save state.
-
-An unknown total size is normal for some playlists. OmniGrab checks browser storage before starting and enforces a limit as it writes. Transient HLS reads retry automatically. If a download fails, look beside its button for the reason or open **Download details** for the job ID, failure stage, HTTP status when available, and byte counts.
-
-See [playback timing and Windows decoder tests](docs/PLAYBACK_TIMING.md), [download comparisons](docs/DOWNLOAD_PARITY.md) and [HLS recovery tests](docs/HLS_DOWNLOAD_RELIABILITY.md).
-
-**Previews** use the video’s poster or a frame already decoded by the player. Opening the popup can request the poster from its original site. The extension applies the Dusk filter locally, without AI services or uploads. Thumbnails are held in memory only while the popup is open. If the browser blocks access or a player cannot be matched, the mascot appears instead.
-
-**Rescan** checks current media elements and resource history, retries failed manifest probes and refreshes previews. It does not start playback or seek.
-
-## 🎞️ Supported media
-
-Detection and downloading have different coverage:
+Detection and downloading have distinct coverage:
 
 | Source | Detection | Download support |
 | --- | --- | --- |
-| Direct files, including MP4 and WebM | Network metadata and loaded media elements | Confirmed, unprotected MP4 video. Files over 64 MiB require HTTP range support |
-| HLS (`.m3u8`) | Master/media playlists, qualities, duration, and protection indicators | Supported unprotected VOD with H.264 video and AAC audio |
-| DASH (`.mpd`) | Representations, metadata, and segment relationships | Not implemented |
-| Blob / Media Source Extensions | Local playback context; remote sources are detected separately | No direct blob/MSE capture |
+| **Direct files** (MP4, WebM, etc.) | Network metadata & loaded media elements | Confirmed, unprotected MP4 video (files over 64 MiB require HTTP range support) |
+| **HLS (`.m3u8`)** | Master/media playlists, qualities, duration & protection flags | Unprotected VOD with H.264 video and AAC audio |
+| **DASH (`.mpd`)** | Representations, metadata & segment relationships | Detection only (download not implemented) |
+| **Blob / MSE** | Local playback context (remote manifests detected separately) | No direct blob/MSE buffer capture |
 
-Live downloading, encrypted/DRM media, arbitrary codecs, and site-specific extraction are unsupported. A detected source can still fail to download because of expired URLs, authentication, CORS, unavailable storage, or unsupported playlist constructs. Exact Video DownloadHelper coverage is not guaranteed.
+> Live streams, encrypted/DRM-protected media, non-H.264/AAC HLS codecs, and site-specific extraction workarounds are intentionally unsupported.
 
-## 🛠️ Implementation
+### Common Use Cases
 
-### 🔍 Detection module
+- **Saving self-hosted or educational HLS videos** for offline viewing without installing `ffmpeg` or a native companion binary.
+- **Grabbing direct MP4 assets** from embedded players or cross-origin iframes with integrity validation before saving.
+- **Inspecting how a page delivers media**—checking stream protocols, variant bitrates/resolutions, and response headers via **Source details** and **Diagnostics**.
 
-See the [detection reassessment and browser comparison](docs/ENGINE_REASSESSMENT.md) for the current evidence, known limits, and reproduction commands.
+---
 
-1. **Collect observations.** [`RequestTracker`](src/background/network.ts) captures request context, redirect identity, response status, MIME type, suggested filename, and total byte length through `chrome.webRequest`. [`observeMedia` and `collectResources`](src/content/collector.ts) inspect video/audio elements, source alternatives, dynamic DOM changes, open shadow roots, and Resource Timing entries in each injected frame. [Page declarations](src/content/declarations.ts) can supply candidate URLs and titles without initiating network requests.
-2. **Classify sources.** [`classify`](src/core/classify.ts) combines URL and query hints, response headers, and loaded media metadata. It filters fragments and unsuccessful responses. Blob URLs remain unresolved context. A playlist-looking URL alone is not confirmation.
-3. **Merge evidence.** [`ingest`](src/core/reducer.ts) deduplicates observations, tracks tab/frame/document identity, and groups known child playlists and segments under their source. Navigation fences reject stale observations. Signed URL query strings are preserved.
-4. **Verify manifests.** [`ManifestProbe`](src/background/manifest-probe.ts) fetches candidate playlists with up to four concurrent probes, a five-second deadline, and a 2 MiB body limit. It can fall back to the originating content-script document under normal page CORS. [`parseHls`](src/manifests/hls.ts) and [`parseDash`](src/manifests/dash.ts) extract variants, duration, protection indicators, and resource relationships. Detection does not fetch encryption keys or download the video segments.
-5. **Update the popup.** [`DetectionStore`](src/background/store.ts) persists session snapshots. The [popup controller](src/popup/index.ts) requests the active tab's snapshot and listens to storage changes; [`renderSnapshot`](src/popup/view.ts) separates video and audio, offers eligible quality controls, and shows expandable diagnostics.
+## Getting Started & Usage
+
+### Prerequisites
+
+- **Node.js 24+** and **npm**
+- **Google Chrome 120+**
+
+### Install & Build
+
+```bash
+npm ci
+npm run check
+```
+
+> On Windows PowerShell, use `npm.cmd` instead of `npm` if script execution policies block `npm.ps1`.
+
+`npm run check` runs TypeScript type-checking (`npm run typecheck`), the unit test suite (`npm test`), and the audited extension build (`npm run build`), outputting the loadable extension into `dist/`.
+
+### Load in Chrome
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and select the generated `dist/` folder.
+3. Pin **OmniGrab** from Chrome's Extensions toolbar menu.
+4. Reload any already-open webpage tabs so the content scripts attach.
+
+After making code changes, run `npm run build`, reload the extension in `chrome://extensions`, and refresh the target tab.
+
+### Quick Usage Guide
+
+1. **Start playback** on a video page so Chrome requests the media or manifest.
+2. **Open OmniGrab.** If a source hasn't appeared yet, click **Rescan** to re-inspect DOM elements, Resource Timing entries, previews, and retry failed manifest probes (read-only—never auto-plays or seeks).
+3. **Review and configure:**
+   - Identify the video by its Dusk preview, host, and duration.
+   - Open **Source details** to inspect variants, MIME/protocol info, or click **Copy URL**.
+   - Select a **Quality** (for multi-variant HLS) and optionally expand **Rename** to edit the filename.
+4. **Download:** Click **Download** and keep the originating tab open while media is fetched. You can close the popup and reopen **Downloads** anytime to check progress, **Cancel**, or **Clear** finished entries.
+5. **Save & recover:** Once status reaches **Saved by Chrome**, the MP4 is in Chrome's Downloads folder. Use **Retry** on failed jobs or **Download again** for another copy.
+
+**Good to know:**
+- Navigating or refreshing a tab clears earlier failed/interrupted jobs for that page once cleanup settles, while preserving completed history and other tabs.
+- Unknown total size is normal for some HLS playlists; OmniGrab still checks available browser storage up front and enforces a ceiling as it writes.
+- If a download fails, check the inline error beside the button or expand **Download details** for the job ID, failure stage, HTTP status, and byte counts.
+
+---
+
+## How It Works
+
+OmniGrab separates **pure TypeScript domain logic** (`src/core/`, `src/manifests/`) from **Chrome extension boundaries** (`src/background/`, `src/content/`, `src/popup/`, `src/downloads/`), keeping state transitions deterministic and testable outside the browser.
+
+```mermaid
+flowchart LR
+  subgraph Page["Active Tab (All Frames)"]
+    DOM["content.js\nDOM, Shadow Roots,\nResource Timing, Previews"]
+  end
+
+  subgraph SW["Background Service Worker"]
+    NET["RequestTracker\n(chrome.webRequest)"]
+    RED["Reducer & DetectionStore\n(chrome.storage.session)"]
+    PROBE["ManifestProbe\n(HLS / DASH parsers)"]
+    COORD["DownloadCoordinator\n(Durable job state)"]
+  end
+
+  subgraph UI["Popup (Dusk UI)"]
+    POP["popup/index.js\nSnapshot, Controls,\nLocal Dusk Previews"]
+  end
+
+  subgraph Offscreen["Offscreen Document & Worker"]
+    HOST["offscreen.js\nTransport & Storage Budget"]
+    WRK["download-worker.js\nMediabunny Remux / Copy\n+ OPFS Staging"]
+  end
+
+  DOM --> RED
+  NET --> RED
+  RED <--> PROBE
+  RED --> POP
+  POP --> COORD
+  COORD --> HOST
+  HOST <--> DOM
+  HOST <--> WRK
+  WRK -->|"Verified MP4 Blob"| DL["chrome.downloads"]
+```
+
+### Under the Hood
+
+1. **Detection (`src/background/`, `src/content/`, `src/core/`, `src/manifests/`):**
+   - `RequestTracker` (`src/background/network.ts`) observes HTTP response headers, redirects, MIME types, and byte lengths via `chrome.webRequest`.
+   - `collector.ts` and `declarations.ts` (`src/content/`) inspect `<video>`/`<audio>`/`<source>` elements, open shadow roots, Resource Timing, and page declarations in an `ISOLATED` world.
+   - `classify.ts` and `reducer.ts` (`src/core/`) filter fragments, deduplicate observations, preserve signed query strings, and use tab/document generation fences to reject stale data after navigation.
+   - `ManifestProbe` (`src/background/manifest-probe.ts`) fetches candidate manifests (up to 4 concurrent probes, 5-second timeout, 2 MiB limit, with same-document fallback under normal CORS) and parses them via `src/manifests/hls.ts` and `src/manifests/dash.ts`.
+2. **Downloading & Remuxing (`src/downloads/`):**
+   - `coordinator.ts` serializes download lifecycle state in storage, reconciling active transfers across service-worker suspension and popup closure.
+   - `offscreen.ts` manages capability-scoped binary transport (`transport.ts`) and checks OPFS storage capacity (`storage.ts`) before launching `worker.ts`.
+   - `worker.ts` writes exclusively to a staged OPFS file (`opfs.ts`)—running lossless H.264/AAC remuxing (`remux.ts`, `mp4-timing.ts`) or ranged direct-MP4 copying and validation (`direct.ts`)—then hands an object URL to `chrome.downloads`.
+3. **Popup & Dusk Previews (`src/popup/`):**
+   - `view.ts` and `download-view.ts` render the active tab's snapshot, quality/rename controls, and download history.
+   - `previews.ts` and `dusk.ts` match confirmed videos to their player/poster and apply the local canvas Dusk illustration filter in memory.
+
+### Tech Stack
+
+| Layer | Technologies |
+| --- | --- |
+| **Extension platform** | Chrome Manifest V3 (`webRequest`, `webNavigation`, `storage`, `downloads`, `offscreen`, `unlimitedStorage`) |
+| **Language & bundling** | TypeScript 7, esbuild (`scripts/build.mjs` with strict `dist/` artifact & license auditing) |
+| **Media & parsing** | `mediabunny` (MP4 muxing/inspection), `fast-xml-parser` (DASH MPD parsing) |
+| **Testing** | Node.js native test runner (`node --experimental-strip-types --test`), `linkedom`, `playwright-core` |
+
+### Further Reading
+
+- [Detection Architecture](docs/DETECTION_ARCHITECTURE.md)
+- [Detection Reassessment & Browser Comparison](docs/ENGINE_REASSESSMENT.md)
+- [Download Comparisons](docs/DOWNLOAD_PARITY.md)
+- [HLS Recovery Tests](docs/HLS_DOWNLOAD_RELIABILITY.md)
+- [Playback Timing & Windows Decoder Tests](docs/PLAYBACK_TIMING.md)
+
+---
+
+## License & Credits
+
+No repository-wide license file is currently declared (`package.json` is marked private).
+
+OmniGrab bundles unmodified third-party open-source software locally—no executable code or fonts are fetched at runtime. Full notices and license texts are included in [licenses/THIRD_PARTY_NOTICES.md](licenses/THIRD_PARTY_NOTICES.md):
+
+- **[Mediabunny](https://github.com/Vanilagy/mediabunny) 1.62.1** — Mozilla Public License 2.0 ([`licenses/mediabunny-MPL-2.0.txt`](licenses/mediabunny-MPL-2.0.txt))
+- **[fast-xml-parser](https://github.com/NaturalIntelligence/fast-xml-parser) 5.11.2** — MIT License (bundled in `dist/background.js`)
+- **[Nunito Sans](https://github.com/google/fonts/tree/main/ofl/nunitosans)** — SIL Open Font License 1.1 ([`licenses/nunito-sans-OFL.txt`](licenses/nunito-sans-OFL.txt))
