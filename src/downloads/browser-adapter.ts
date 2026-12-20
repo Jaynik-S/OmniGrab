@@ -5,26 +5,64 @@ import { selectDownload, validSelection } from './validation.ts';
 import type { DownloadHost, HostStatus } from './host-protocol.ts';
 import type { DownloadAttachment } from './transport.ts';
 import type { BrowserTransfer } from './coordinator.ts';
-export function createOffscreenManager(api: { contexts(): Promise<boolean>; create(): Promise<void> }) {
- let creating: Promise<void> | undefined;
- return { async ensure() { if(creating)return creating;creating=(async()=>{if(!await api.contexts())await api.create();})();try{await creating;}finally{creating=undefined;} } };
+export function createOffscreenManager(api: { contexts(): Promise<boolean>; create(): Promise<void>; close?(): Promise<void> }) {
+ let tail: Promise<void> = Promise.resolve();
+ let ensuring: Promise<void> | undefined;
+ let closing: Promise<void> | undefined;
+ const enqueue = (work: () => Promise<void>) => {
+  const next = tail.then(work, work);
+  tail = next.then(() => {}, () => {});
+  return next;
+ };
+ return {
+  ensure() {
+   if (ensuring && !closing) return ensuring;
+   const run = enqueue(async () => {
+    try { if (!await api.contexts()) await api.create(); }
+    finally { if (ensuring === run) ensuring = undefined; }
+   });
+   ensuring = run;
+   return run;
+  },
+  close() {
+   if (!api.close) return tail;
+   if (closing && !ensuring) return closing;
+   const run = enqueue(async () => {
+    try {
+     if (!await api.contexts()) return;
+     try { await api.close!(); }
+     catch (error) { if (await api.contexts()) throw error; }
+    } finally {
+     if (closing === run) closing = undefined;
+    }
+   });
+   closing = run;
+   return run;
+  },
+ };
 }
 export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapshot>, captureDocument: (selection: DownloadSelection) => () => boolean) {
  const hostUrl=chrome.runtime.getURL('offscreen.html');
  const exists=async()=> (await chrome.runtime.getContexts({contextTypes:[chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],documentUrls:[hostUrl]})).length>0;
- const manager=createOffscreenManager({contexts:exists,create:()=>chrome.offscreen.createDocument({url:'offscreen.html',reasons:[chrome.offscreen.Reason.WORKERS,chrome.offscreen.Reason.BLOBS],justification:'Remux selected HLS in a local worker and save its finalized file-backed MP4.'})});
+ const manager=createOffscreenManager({
+  contexts:exists,
+  create:()=>chrome.offscreen.createDocument({url:'offscreen.html',reasons:[chrome.offscreen.Reason.WORKERS,chrome.offscreen.Reason.BLOBS],justification:'Remux selected HLS in a local worker and save its finalized file-backed MP4.'}),
+  close:()=>chrome.offscreen.closeDocument(),
+ });
  async function call<T>(action:string,fields:Record<string,unknown>={}):Promise<T> {
   const result=await chrome.runtime.sendMessage({target:'download-host',action,...fields});
   if(!result?.ok)throw Error('download-host-command-failed');return result.value as T;
  }
  const host: DownloadHost={
   status:async()=>await exists()?call<HostStatus[]>('status'):[],
+  exists,
   prepare:async job=>{await manager.ensure();return call<DownloadAttachment>('prepare',{job});},
   run:async jobId=>{await call('run',{jobId});},
   cancel:async jobId=>{if(await exists())await call('cancel',{jobId});},
   confirm:async(jobId,capability)=>{if(await exists())await call('confirm',{jobId,capability});},
-  release:async job=>{await manager.ensure();await call('release',{job});},
+  release:async job=>{if(!job.tempFile&&!await exists())return;await manager.ensure();await call('release',{job});},
   sweep:async retained=>{await manager.ensure();await call('sweep',{retained});},
+  close:async()=>{await manager.close();},
  };
  async function validate(selection: DownloadSelection) {
   try {
