@@ -141,3 +141,38 @@ test('retention refuses to discard authority when every terminal slot owns unres
   await assert.rejects(store.dispatch(s => { const q = s.jobs.find(j => j.id === 'queued')!; q.phase = 'failed'; q.tempFile = 'queued.mp4'; return s; }), /retention|recovery/i);
   assert.equal((await store.read()).jobs.length, 51); assert.equal((await store.read()).jobs.at(-1)!.phase, 'queued');
 });
+
+test('accepts direct WebM and audio jobs with matching tempFile extensions while rejecting non-MP4 HLS selections', async () => {
+  const webmJob: DownloadJob = {
+    version: 1, id: 'job-webm', requestId: 'req-webm', phase: 'processing', createdAt: 1, updatedAt: 2,
+    tempFile: 'job-webm.webm',
+    selection: {
+      tabId: 7, epoch: 3, mediaId: 'https://media.test/clip.webm', instance: 1,
+      pageUrl: 'https://page.test/watch', frameId: 0, documentId: 'doc',
+      sourceUrl: 'https://media.test/clip.webm', videoUrl: 'https://media.test/clip.webm',
+      direct: { bytes: 4096 }, filename: 'clip.webm', output: 'webm',
+    },
+    progress: { phase: 'processing', inputBytes: 0, outputBytes: 0 },
+  };
+  const mp3Job: DownloadJob = {
+    version: 1, id: 'job-mp3', requestId: 'req-mp3', phase: 'complete', createdAt: 1, updatedAt: 2,
+    tempFile: 'job-mp3.mp3',
+    selection: {
+      tabId: 7, epoch: 3, mediaId: 'https://media.test/song.mp3', instance: 1,
+      pageUrl: 'https://page.test/listen', frameId: 0, documentId: 'doc',
+      sourceUrl: 'https://media.test/song.mp3', videoUrl: 'https://media.test/song.mp3',
+      direct: { bytes: 2048, duration: 15 }, filename: 'song.mp3', output: 'mp3',
+    },
+    progress: { phase: 'finalizing', inputBytes: 2048, outputBytes: 2048 },
+  };
+  const store = new DownloadStore({ load: async () => state(webmJob, mp3Job), save: async () => {} });
+  const restored = await store.read();
+  assert.equal(restored.jobs.length, 2);
+  assert.equal(restored.jobs[0].selection.output, 'webm');
+  assert.equal(restored.jobs[1].selection.output, 'mp3');
+
+  const invalidHls: DownloadJob = { ...job('hls-webm'), selection: { ...job('hls-webm').selection, filename: 'movie.webm', output: 'webm' } };
+  const badStore = new DownloadStore({ load: async () => state(invalidHls), save: async () => {} });
+  assert.equal((await badStore.read()).jobs.length, 0);
+  assert.ok(badStore.error);
+});

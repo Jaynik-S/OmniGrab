@@ -20,7 +20,7 @@ function detected(more: Partial<MediaItem> = {}): Snapshot {
     bytes: 750_000, mime: 'video/mp4', frameIds: [0], documentIds: ['doc'], elementIds: [], firstSeen: 1, lastSeen: 2,
     variants: [], childUrls: [], segmentUrls: [], ...more };
   return { version: 1, revision: 3, tabs: { 1: { id: 1, url: 'https://page.test/', epoch: 2, documents: { 0: 'doc' },
-    media: { [url]: item }, updatedAt: 1, dropped: 0, errors: [] } } };
+    media: { [item.id]: item }, updatedAt: 1, dropped: 0, errors: [] } } };
 }
 
 test('popup offers a direct MP4 save and planner grants only the exact selected file', async () => {
@@ -49,10 +49,32 @@ test('popup offers a direct MP4 save and planner grants only the exact selected 
   assert.ok(validSelection(selectDownload(detected({ url: 'https://media.test/stream' }), request)));
 });
 
-test('direct saves reject audio, fragments, contradictory evidence and stale documents', () => {
+test('direct saves accept WebM and supported audio with native extensions while rejecting fragments, invalid evidence and stale documents', () => {
+  const accept: Array<[Partial<MediaItem>, string]> = [
+    [{ url: 'https://media.test/clip.webm', mime: 'video/webm' }, 'webm'],
+    [{ url: 'https://media.test/clip.webm', mime: undefined }, 'webm'],
+    [{ url: 'https://media.test/track', mime: 'audio/mp4' }, 'm4a'],
+    [{ url: 'https://media.test/track', mime: 'audio/mpeg' }, 'mp3'],
+    [{ url: 'https://media.test/track', mime: 'audio/aac' }, 'aac'],
+    [{ url: 'https://media.test/track', mime: 'audio/wav' }, 'wav'],
+    [{ url: 'https://media.test/track', mime: 'audio/flac' }, 'flac'],
+    [{ url: 'https://media.test/track', mime: 'audio/opus' }, 'opus'],
+    [{ url: 'https://media.test/track', mime: 'audio/ogg' }, 'ogg'],
+    [{ url: 'https://media.test/track', mime: 'audio/webm' }, 'weba'],
+  ];
+  for (const [more, ext] of accept) {
+    const mediaUrl = more.url ?? url;
+    const snap = detected({ ...more, id: mediaUrl, url: mediaUrl });
+    const selection = selectDownload(snap, { ...request, mediaId: mediaUrl, filename: undefined });
+    assert.equal(selection.output, ext, JSON.stringify(more));
+    assert.equal(selection.filename, `${ext === 'webm' ? 'video' : 'audio'}.${ext}`, JSON.stringify(more));
+    assert.ok(validSelection(selection), JSON.stringify(more));
+  }
   const reject: Partial<MediaItem>[] = [
-    { mime: 'audio/mp4' }, { url: 'https://media.test/init.mp4' }, { url: 'https://media.test/seg4.mp4' },
-    { url: 'https://media.test/part1.m4s' }, { bytes: 0 }, { mime: 'video/webm' }, { mime: 'text/html' },
+    { url: 'https://media.test/init.mp4' }, { url: 'https://media.test/seg4.mp4' },
+    { url: 'https://media.test/part1.m4s' }, { url: 'https://media.test/init.webm', mime: 'video/webm' },
+    { url: 'https://media.test/chunk1.m4a', mime: 'audio/mp4' }, { bytes: 0 },
+    { mime: 'text/html' }, { url: 'https://media.test/video.avi', mime: 'video/x-msvideo' },
     { documentIds: ['old'] }, { live: true }, { protected: true }, { status: 'observed' }, { variants: [{ id: 'v' }] },
   ];
   for (const more of reject) assert.throws(() => selectDownload(detected(more), request), /eligible|document/, JSON.stringify(more));
@@ -88,7 +110,8 @@ test('copies a generated progressive MP4 through the granted transport without r
     } });
   try {
     const { result, progress, output } = transfer(transport.fetch, data.length);
-    assert.ok((await result).duration >= 0.99);
+    const copied = await result;
+    assert.ok(copied.duration !== undefined && copied.duration >= 0.99);
     assert.equal(progress.at(-1), data.length);
     assert.equal(transport.metrics.attempts, 1);
     assert.equal(Buffer.compare(data, output.bytes), 0);
@@ -140,4 +163,57 @@ test('a playable prefix of fragmented MP4 cannot satisfy a longer observed durat
   };
   await assert.rejects(copy(1), {message:'download-truncated-media'});
   assert.equal((await copy(4)).bytes,bytes(4).length);
+});
+
+test('copies direct WebM and audio files with native extensions while rejecting HTML and truncated responses', async () => {
+  const webmUrl = 'https://media.test/clip.webm';
+  const webmPayload = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01]);
+  const webmSelection = selectDownload(
+    detected({ id: webmUrl, url: webmUrl, mime: 'video/webm', bytes: webmPayload.length }),
+    { ...request, mediaId: webmUrl, filename: 'Demo Clip.webm' },
+  );
+  assert.equal(webmSelection.output, 'webm');
+  assert.equal(webmSelection.filename, 'Demo Clip.webm');
+  const webmOut = new MemoryOutput();
+  const webmResult = await copyDirectMp4(
+    { selection: webmSelection, resources: [{ url: webmUrl }], manifests: [] },
+    { output: webmOut, signal: new AbortController().signal, fetcher: async () => new Response(webmPayload, { headers: { 'Content-Type': 'video/webm', 'Content-Length': String(webmPayload.length) } }) },
+    async () => new Blob([webmOut.bytes]),
+  );
+  assert.equal(webmResult.bytes, webmPayload.length);
+  assert.equal(webmResult.duration, undefined);
+  assert.equal(Buffer.compare(Buffer.from(webmPayload), webmOut.bytes), 0);
+
+  const mp3Url = 'https://media.test/song.mp3';
+  const mp3Payload = new Uint8Array([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  const mp3Selection = selectDownload(
+    detected({ id: mp3Url, url: mp3Url, mime: 'audio/mpeg', bytes: mp3Payload.length, duration: 42.5 }),
+    { ...request, mediaId: mp3Url, filename: 'Track 1' },
+  );
+  assert.equal(mp3Selection.output, 'mp3');
+  assert.equal(mp3Selection.filename, 'Track 1.mp3');
+  const mp3Out = new MemoryOutput();
+  const mp3Result = await copyDirectMp4(
+    { selection: mp3Selection, resources: [{ url: mp3Url }], manifests: [] },
+    { output: mp3Out, signal: new AbortController().signal, fetcher: async () => new Response(mp3Payload, { headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': String(mp3Payload.length) } }) },
+    async () => new Blob([mp3Out.bytes]),
+  );
+  assert.equal(mp3Result.bytes, mp3Payload.length);
+  assert.equal(mp3Result.duration, 42.5);
+
+  // Reject non-media Content-Type, HTML error pages with generic Content-Type, and truncated bodies.
+  for (const [response, expectedError] of [
+    [new Response('not found', { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': '9' } }), 'download-direct-invalid'],
+    [new Response('{"error":"denied"}', { headers: { 'Content-Type': 'application/json', 'Content-Length': '18' } }), 'download-direct-invalid'],
+    [new Response('  <!DOCTYPE html><html><body>Error</body></html>', { headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '48' } }), 'download-direct-invalid'],
+    [new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '10' } }), 'download-body-truncated'],
+  ] as const) {
+    const out = new MemoryOutput();
+    const sel = selectDownload(detected({ id: mp3Url, url: mp3Url, mime: 'audio/mpeg', bytes: undefined }), { ...request, mediaId: mp3Url, filename: 'Track.mp3' });
+    await assert.rejects(
+      copyDirectMp4({ selection: sel, resources: [{ url: mp3Url }], manifests: [] }, { output: out, signal: new AbortController().signal, fetcher: async () => response }, async () => new Blob([out.bytes])),
+      { message: expectedError },
+    );
+    assert.equal(out.closed, true);
+  }
 });

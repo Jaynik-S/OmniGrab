@@ -1,4 +1,6 @@
-/** Browser download contracts. Both direct video and HLS produce an MP4. */
+/** Browser download contracts. Direct media preserves its native container; HLS produces an MP4. */
+export const downloadOutputs = ['mp4', 'webm', 'mp3', 'm4a', 'aac', 'wav', 'flac', 'opus', 'ogg', 'weba'] as const;
+export type DownloadOutput = typeof downloadOutputs[number];
 export interface DownloadStartRequest {
   requestId: string; tabId: number; epoch: number; mediaId: string;
   instance: number; variantId?: string; filename?: string;
@@ -7,11 +9,11 @@ export interface DownloadSelection {
   tabId: number; epoch: number; mediaId: string; instance: number;
   pageUrl: string; frameId: number; documentId: string;
   sourceUrl: string; videoUrl: string; audioUrl?: string;
-  /** Present for a single direct MP4. Its observed content length may be unknown. */
+  /** Present for a single direct media file. Its observed content length may be unknown. */
   direct?: { bytes?: number; duration?: number };
   /** Undefined means the fresh master chooses its highest normal video. */
   requestedVariantId?: string;
-  width?: number; height?: number; filename: string; output: 'mp4';
+  width?: number; height?: number; filename: string; output: DownloadOutput;
 }
 export interface ByteRange { start: number; end: number; }
 export interface ResourceGrant { url: string; range?: ByteRange; }

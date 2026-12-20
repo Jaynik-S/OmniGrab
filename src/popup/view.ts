@@ -1,5 +1,5 @@
 import { renderPreviews } from './previews.ts';
-import { audioOnly } from '../core/classify.ts';
+import { audioOnly, directOutput } from '../core/classify.ts';
 import type { MediaItem, TabState, Variant } from '../core/model.ts';
 import { downloadView } from './download-view.ts';
 import type { DownloadViewOptions } from './download-view.ts';
@@ -54,15 +54,20 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
   description.append(title);
   const source = node(document, 'details', undefined, 'source-details');
   source.append(node(document, 'summary', 'Source details'), node(document, 'p', item.url, 'url'));
+  const outputLabel = (item.type === 'direct' ? directOutput(item) ?? 'mp4' : 'mp4').toUpperCase();
+  const hasDownload = !!controls?.querySelector('.download-start');
   if (video) {
     const preview = node(document, 'div', undefined, 'preview');
     preview.setAttribute('aria-hidden', 'true');
     heading.append(preview);
     let host = '';
     try { host = new URL(tab?.url || item.url).hostname.replace(/^www\./, ''); } catch { /* No page host. */ }
-    const format = controls?.querySelector('.download-start') ? 'MP4' : protocol;
+    const format = hasDownload ? outputLabel : protocol;
     const duration = item.live ? 'Live' : item.duration !== undefined ? durationText(item.duration) : undefined;
     description.append(node(document, 'p', [host, duration, format].filter(Boolean).join(' · '), 'media-metadata'));
+  } else if (hasDownload) {
+    const duration = item.live ? 'Live' : item.duration !== undefined ? durationText(item.duration) : undefined;
+    description.append(node(document, 'p', [duration, outputLabel].filter(Boolean).join(' · '), 'media-metadata'));
   } else {
     description.append(node(document, 'p', `${protocol} · ${item.status}`, 'media-metadata'));
   }
@@ -76,8 +81,8 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
   if (qualities.length) source.append(node(document, 'p', `Qualities: ${qualities.map(height => `${height}p`).join(' · ')}`, 'qualities'));
   if (item.reason) article.append(node(document, 'p', item.reason, 'error'));
 
-  if (controls?.querySelector('.download-start')) {
-    source.append(node(document, 'p', item.type === 'direct' ? 'Output: MP4 · Original file' : 'Output: MP4 · Original video and audio', 'output'));
+  if (hasDownload) {
+    source.append(node(document, 'p', item.type === 'direct' ? `Output: ${outputLabel} · Original file` : 'Output: MP4 · Original video and audio', 'output'));
   }
   source.append(node(document, 'p', `Source protocol: ${protocol}`, 'muted'));
   if (item.mime) source.append(node(document, 'p', `Response MIME: ${item.mime}`, 'muted'));
@@ -178,6 +183,7 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
   const opened = new Set([...target.querySelectorAll<HTMLElement>('details[open]')].map(detail => detail.dataset.detailsKey).filter((key): key is string => Boolean(key)));
   const view = downloads ? downloadView(target, downloads, downloads.redraw ?? (() => renderDownloads(target, tab, downloads))) : undefined;
   target.replaceChildren();
+  view?.updateSources();
   if (response.error) target.append(node(document, 'p', response.error, 'error'));
   const context = node(document, 'section', undefined, 'context');
   context.append(node(document, 'span', 'On this page', 'context-label'));
@@ -211,7 +217,7 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     const label = node(document, 'h2', video ? 'Videos found' : 'Audio found');
     label.append(node(document, 'span', String(group.length), 'source-count'));
     section.append(label);
-    for (const item of group) section.append(renderItem(document, item, tab, copy, video && tab ? view?.source(item, tab) : undefined));
+    for (const item of group) section.append(renderItem(document, item, tab, copy, tab ? view?.source(item, tab) : undefined));
     target.append(section);
   }
   if (secondary.length) {

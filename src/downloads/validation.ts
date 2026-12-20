@@ -1,7 +1,8 @@
-import { audioOnly, directMp4 } from '../core/classify.ts';
+import { audioOnly, directOutput } from '../core/classify.ts';
 import type { Snapshot, Variant } from '../core/model.ts';
 import { normalizeUrl } from '../core/identity.ts';
-import type { DownloadSelection, DownloadStartRequest } from './model.ts';
+import { downloadOutputs } from './model.ts';
+import type { DownloadOutput, DownloadSelection, DownloadStartRequest } from './model.ts';
 
 export const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -15,14 +16,16 @@ export const onlyKeys = (value: Record<string, unknown>, keys: string[]): boolea
   Object.keys(value).every(key => keys.includes(key));
 const optional = (value: unknown, valid: (value: unknown) => boolean) => value === undefined || valid(value);
 const dimension = (value: unknown) => natural(value) && value > 0 && value <= 65_535;
+const validOutput = (value: unknown): value is DownloadOutput =>
+  typeof value === 'string' && (downloadOutputs as readonly string[]).includes(value);
 
 /** Produce one safe filesystem leaf; never accept a path supplied by a popup. */
-export function safeFilename(value: string): string {
+export function safeFilename(value: string, extension: DownloadOutput = 'mp4'): string {
   let stem = value.replace(/\.[a-z0-9]{1,8}$/i, '').replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '_')
     .replace(/^[. ]+|[. ]+$/g, '').slice(0, 180).replace(/[. ]+$/g, '');
-  if (!stem) stem = 'video';
+  if (!stem) stem = extension === 'mp4' || extension === 'webm' ? 'video' : 'audio';
   if (/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(stem)) stem = `_${stem}`;
-  return `${stem}.mp4`;
+  return `${stem}.${extension}`;
 }
 
 export function validSelection(value: unknown): value is DownloadSelection {
@@ -35,7 +38,8 @@ export function validSelection(value: unknown): value is DownloadSelection {
     natural(value.tabId) && natural(value.epoch) && text(value.mediaId, 16_384) && natural(value.instance) &&
     httpUrl(value.pageUrl) && natural(value.frameId) && text(value.documentId, 1024) && httpUrl(value.sourceUrl) &&
     httpUrl(value.videoUrl) && optional(value.audioUrl, httpUrl) && optional(value.requestedVariantId, value => text(value, 128)) && optional(value.width, dimension) &&
-    optional(value.height, dimension) && text(value.filename, 255) && safeFilename(value.filename) === value.filename && value.output === 'mp4';
+    optional(value.height, dimension) && validOutput(value.output) && (value.direct !== undefined || value.output === 'mp4') &&
+    text(value.filename, 255) && safeFilename(value.filename, value.output) === value.filename;
 }
 
 /** Bind a popup request to the currently confirmed detector source and live document. */
@@ -50,8 +54,8 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
       (item.instance ?? 0) !== request.instance) throw new Error('Stale download request');
   const frameId = item.frameIds.find(frame => natural(frame) && text(tab.documents[frame], 1024) && item.documentIds.includes(tab.documents[frame]));
   if (frameId === undefined) throw new Error('Stale download document');
-  const direct = directMp4(item);
-  if (!httpUrl(item.url) || !httpUrl(tab.url) || !direct &&
+  const directExt = directOutput(item);
+  if (!httpUrl(item.url) || !httpUrl(tab.url) || !directExt &&
       (item.type !== 'hls' || audioOnly(item) || item.status !== 'confirmed' || item.protected !== false || item.live === true))
     throw new Error('Source is not eligible for download');
   let variant: Variant | undefined;
@@ -65,11 +69,13 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
   }
   const group = variant?.audioGroup ?? variant?.group;
   const audio = group ? item.variants.find(v => v.kind === 'audio' && v.group === group && httpUrl(v.url)) : undefined;
+  const output: DownloadOutput = directExt ?? 'mp4';
+  const fallbackName = directExt && directExt !== 'mp4' && directExt !== 'webm' ? 'audio' : 'video';
   const selection: DownloadSelection = {
     tabId: tab.id, epoch: tab.epoch, mediaId: item.id, instance: request.instance,
     pageUrl: tab.url, frameId, documentId: tab.documents[frameId], sourceUrl: item.url,
-    videoUrl: variant?.url ?? item.url, filename: safeFilename(request.filename ?? item.title?.slice(0, 255) ?? 'video.mp4'), output: 'mp4',
-    ...(direct ? { direct: { bytes: item.bytes,
+    videoUrl: variant?.url ?? item.url, filename: safeFilename(request.filename ?? item.title?.slice(0, 255) ?? fallbackName, output), output,
+    ...(directExt ? { direct: { bytes: item.bytes,
       ...(item.duration && item.duration > 0 && Number.isFinite(item.duration) ? { duration: item.duration } : {}) } } : {}),
     ...(request.variantId !== undefined ? { requestedVariantId: request.variantId } : {}),
     ...(audio?.url ? { audioUrl: audio.url } : {}),

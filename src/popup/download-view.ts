@@ -1,5 +1,5 @@
 import type { MediaItem, TabState } from '../core/model.ts';
-import { directMp4 } from '../core/classify.ts';
+import { audioOnly, directOutput } from '../core/classify.ts';
 import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
 import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
@@ -50,11 +50,12 @@ function sourceKey(tab: TabState, item: MediaItem): string {
 }
 function unavailable(item: MediaItem, tab: TabState): string | undefined {
   if (item.type === 'blob' || !httpUrl(item.url)) return 'A local blob is not a downloadable remote source.';
-  if (item.type === 'direct' && !directMp4(item)) return 'Only confirmed, complete MP4 video files can be saved directly.';
-  if (item.type !== 'hls' && item.type !== 'direct') return 'MP4 output supports HLS and direct MP4 video files.';
+  if (item.type === 'direct' && !directOutput(item)) return 'Only confirmed, complete MP4, WebM, and supported audio files can be saved directly.';
+  if (item.type !== 'hls' && item.type !== 'direct') return 'Downloads support HLS video and direct MP4, WebM, and supported audio files.';
   if (!item.frameIds.some(frame => item.documentIds.includes(tab.documents[frame]))) return 'The source document is no longer available. Rescan the page.';
   if (item.type === 'direct') return;
   if (item.status !== 'confirmed') return 'Confirm the HLS source before downloading.';
+  if (audioOnly(item)) return 'Audio-only HLS playlists are not supported yet.';
   if (item.protected === true) return 'Protected media is not supported.';
   if (item.protected !== false) return 'Source protection has not been checked yet.';
   if (item.live === true) return 'Live HLS is not supported; a complete VOD source is required.';
@@ -122,16 +123,17 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       const reason = unavailable(item, tab);
       if (reason) { section.append(element(document, 'p', reason, 'download-unavailable muted')); return section; }
       const direct = item.type === 'direct';
+      const output = direct ? (directOutput(item) ?? 'mp4') : 'mp4';
       const key = sourceKey(tab, item);
       const variants = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
-      const form = state.forms.get(key) ?? { filename: safeFilename(item.title || tab.title || 'video'), variantId: variants[0]?.id };
+      const form = state.forms.get(key) ?? { filename: safeFilename(item.title || tab.title || (audioOnly(item) ? 'audio' : 'video'), output), variantId: variants[0]?.id };
       state.forms.set(key, form);
       const selectedUnavailable = () => form.variantId !== undefined && !variants.some(v => v.id === form.variantId);
       const filenameLabel = element(document, 'label', 'Filename');
       const filename = element(document, 'input') as HTMLInputElement;
       filename.type = 'text'; filename.maxLength = 255; filename.value = form.filename;
-      filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', 'MP4 filename');
+      filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', `${output.toUpperCase()} filename`);
       filename.addEventListener('input', () => { form.filename = filename.value; updateControls(); });
       filenameLabel.append(filename);
       const rename = element(document, 'details', undefined, 'rename');
@@ -187,7 +189,6 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         errorFeedback.textContent = state.errors.get(current) ?? '';
       }
       updateControls();
-      for (const el of state.updaters.keys()) if (!el.isConnected) state.updaters.delete(el);
       state.updaters.set(section, updateControls);
       button.addEventListener('click', () => {
         const current = intent();
@@ -264,12 +265,13 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         article.dataset.phase = job.phase;
         const sameSource = tab?.id === job.selection.tabId && tab.epoch === job.selection.epoch &&
           (tab.media[job.selection.mediaId]?.instance ?? 0) === job.selection.instance && !!tab.media[job.selection.mediaId];
+        const outputLabel = job.selection.output.toUpperCase();
         article.append(element(document, 'h3', job.selection.filename));
-        article.append(element(document, 'p', `${sameSource ? 'Current source' : 'Earlier / other source'} · MP4${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
+        article.append(element(document, 'p', `${sameSource ? 'Current source' : 'Earlier / other source'} · ${outputLabel}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const technical = element(document, 'details', undefined, 'job-details');
         technical.append(element(document, 'summary', 'Download details'),
-          element(document, 'p', `Job ${job.id} · Tab ${job.selection.tabId} · ${job.selection.direct ? 'Direct MP4' : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
-        const phase = job.phase === 'processing' && job.progress.phase === 'finalizing' ? 'Finalizing MP4' : {
+          element(document, 'p', `Job ${job.id} · Tab ${job.selection.tabId} · ${job.selection.direct ? `Direct ${outputLabel}` : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
+        const phase = job.phase === 'processing' && job.progress.phase === 'finalizing' ? `Finalizing ${outputLabel}` : {
           queued: 'Queued', resolving: job.selection.direct ? 'Preparing file' : 'Resolving HLS', processing: job.selection.direct ? 'Copying media' : 'Processing media', 'ready-to-save': 'Preparing browser save',
           saving: 'Saving in Chrome', complete: 'Saved by Chrome', canceled: 'Canceled', interrupted: 'Interrupted', failed: 'Failed',
         }[job.phase];
@@ -277,7 +279,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         const p = job.progress;
         const size = p.estimatedMediaBytes ? `Estimated media size: ${p.estimatedMediaBytes.toLocaleString()} bytes` :
           job.phase === 'complete' ? `Saved size: ${p.outputBytes.toLocaleString()} bytes` : 'Total size unknown';
-        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · ${size}`, 'muted'));
+        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · ${outputLabel} written: ${p.outputBytes.toLocaleString()} bytes · ${size}`, 'muted'));
         if (p.seconds !== undefined && p.duration !== undefined && p.duration > 0) {
           const progress = element(document, 'progress') as HTMLProgressElement;
           progress.max = p.duration; progress.value = Math.min(p.seconds, p.duration); progress.setAttribute('aria-label', 'Media time processed');

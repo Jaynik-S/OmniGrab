@@ -122,7 +122,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
    return;
   }
   if(!await d.validate(queued.selection)) {await finish(queued,'failed','download-stale-selection');return reconcileInner();}
-  let job=await patch(queued.id,j=>{j.phase='resolving';j.tempFile=j.id+'.mp4';j.attachment={jobId:j.id,capability:d.capability?.() ?? crypto.randomUUID()+crypto.randomUUID(),tabId:j.selection.tabId,frameId:j.selection.frameId,documentId:j.selection.documentId};});
+  let job=await patch(queued.id,j=>{j.phase='resolving';j.tempFile=j.id+'.'+j.selection.output;j.attachment={jobId:j.id,capability:d.capability?.() ?? crypto.randomUUID()+crypto.randomUUID(),tabId:j.selection.tabId,frameId:j.selection.frameId,documentId:j.selection.documentId};});
   sweepNeeded=true;
   let attachAttempted=false;
   try {const attachment=await d.host.prepare(job);attachAttempted=true;await d.attach(attachment);await d.host.run(job.id);}

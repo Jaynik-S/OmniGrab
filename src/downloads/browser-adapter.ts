@@ -1,6 +1,6 @@
 import type { DownloadJob, DownloadSelection } from './model.ts';
 import type { Snapshot } from '../core/model.ts';
-import { directMp4 } from '../core/classify.ts';
+import { directOutput } from '../core/classify.ts';
 import { selectDownload, validSelection } from './validation.ts';
 import type { DownloadHost, HostStatus } from './host-protocol.ts';
 import type { DownloadAttachment } from './transport.ts';
@@ -69,7 +69,7 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
    const current=captureDocument(selection);if(!current())return false;
    const state=await readDetection(),tab=state.tabs[selection.tabId],item=tab?.media[selection.mediaId];
    if(!validSelection(selection)||!tab||tab.epoch!==selection.epoch||tab.url!==selection.pageUrl||tab.documents[selection.frameId]!==selection.documentId||!item||item.url!==selection.sourceUrl||(item.instance??0)!==selection.instance||!item.documentIds.includes(selection.documentId))return false;
-   if(selection.direct ? !directMp4(item) : item.status!=='confirmed'||item.type!=='hls'||item.protected!==false||item.live===true)return false;
+   if(selection.direct ? directOutput(item)!==selection.output : item.status!=='confirmed'||item.type!=='hls'||item.protected!==false||item.live===true)return false;
    const frame=await chrome.webNavigation.getFrame({tabId:selection.tabId,frameId:selection.frameId});
    return current() && frame?.documentId===selection.documentId && frame.documentLifecycle==='active';
   }catch{return false;}

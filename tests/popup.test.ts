@@ -753,3 +753,74 @@ test('renderDownloads updates jobs, card controls, inline failures, and diagnost
   assertPreserved();
   assert.equal(target.querySelector('.download-jobs'), null);
 });
+
+test('renders download controls for direct WebM video and direct audio with native labels and incremental updates', async () => {
+  const webm = item('https://cdn.test/clip.webm', { type: 'direct', mime: 'video/webm', title: 'Clip Demo', duration: 65 });
+  const mp3 = item('https://cdn.test/song.mp3', { type: 'direct', mime: 'audio/mpeg', title: 'Podcast Episode', duration: 125 });
+  const opus = item('https://cdn.test/voice.opus', { type: 'direct', mime: 'audio/opus' });
+  const audioHls = item('https://cdn.test/audio.m3u8', { protected: false, variants: [{ id: 'a1', kind: 'audio', url: 'https://cdn.test/a1.m3u8' }] });
+  const { target } = render([webm, mp3, opus, audioHls], 'Media Page');
+  const tab: TabState = {
+    id: 7, epoch: 1, url: 'https://page.test/media', title: 'Media Page',
+    documents: { 0: 'doc-a' },
+    media: Object.fromEntries([webm, mp3, opus, audioHls].map(m => [m.id, m])),
+    updatedAt: 2_000, dropped: 0, errors: [],
+  };
+  const requests: DownloadStartRequest[] = [];
+  let jobs: DownloadJob[] = [];
+  const makeOptions = (list: DownloadJob[]) => ({
+    jobs: list,
+    start: async (req: DownloadStartRequest) => {
+      requests.push(req);
+      const output = req.mediaId === webm.id ? 'webm' as const : req.mediaId === mp3.id ? 'mp3' as const : 'opus' as const;
+      const created: DownloadJob = {
+        version: 1, id: `job-${requests.length}`, requestId: req.requestId, phase: 'processing',
+        createdAt: requests.length, updatedAt: requests.length,
+        selection: {
+          tabId: 7, epoch: 1, mediaId: req.mediaId, instance: 0, pageUrl: tab.url, frameId: 0, documentId: 'doc-a',
+          sourceUrl: req.mediaId, videoUrl: req.mediaId, direct: { bytes: 5000 },
+          filename: req.filename ?? `file.${output}`, output,
+        },
+        progress: { phase: 'finalizing', inputBytes: 5000, outputBytes: 5000 },
+      };
+      jobs = [...jobs, created];
+      return { ok: true as const, job: created };
+    },
+  });
+
+  renderSnapshot(target, { tab, revision: 1 }, () => {}, makeOptions([]));
+
+  const videoCard = target.querySelector<HTMLElement>(`.primary-media article[data-source-key="${webm.id}"]`)!;
+  assert.ok(videoCard.querySelector('.preview'), 'video card keeps preview tile');
+  assert.match(videoCard.querySelector('.media-metadata')!.textContent!, /WEBM/);
+  assert.equal(videoCard.querySelector('.output')?.textContent, 'Output: WEBM · Original file');
+  assert.equal(videoCard.querySelector<HTMLInputElement>('input')?.value, 'Clip Demo.webm');
+
+  const mp3Card = target.querySelector<HTMLElement>(`.audio-media article[data-source-key="${mp3.id}"]`)!;
+  assert.equal(mp3Card.querySelector('.preview'), null, 'audio card must not render a video preview tile');
+  assert.match(mp3Card.querySelector('.media-metadata')!.textContent!, /2:05 · MP3/);
+  assert.equal(mp3Card.querySelector('.output')?.textContent, 'Output: MP3 · Original file');
+  assert.equal(mp3Card.querySelector<HTMLInputElement>('input')?.value, 'Podcast Episode.mp3');
+  assert.equal(mp3Card.querySelector<HTMLInputElement>('input')?.getAttribute('aria-label'), 'MP3 filename');
+
+  const opusCard = target.querySelector<HTMLElement>(`.audio-media article[data-source-key="${opus.id}"]`)!;
+  assert.equal(opusCard.querySelector<HTMLInputElement>('input')?.value, 'Media Page.opus');
+  assert.equal(opusCard.querySelector('.output')?.textContent, 'Output: OPUS · Original file');
+
+  const audioHlsCard = target.querySelector<HTMLElement>(`.audio-media article[data-source-key="${audioHls.id}"]`)!;
+  assert.equal(audioHlsCard.querySelector('.download-start'), null);
+  assert.match(audioHlsCard.querySelector('.download-unavailable')!.textContent!, /Audio-only HLS/);
+
+  mp3Card.querySelector<HTMLButtonElement>('.download-start')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.mediaId, mp3.id);
+  assert.equal(requests[0]!.filename, 'Podcast Episode.mp3');
+
+  renderDownloads(target, tab, makeOptions(jobs));
+  assert.equal(target.querySelector(`.audio-media article[data-source-key="${mp3.id}"]`), mp3Card, 'incremental renderDownloads preserves audio card DOM');
+  assert.equal(mp3Card.querySelector<HTMLButtonElement>('.download-start')!.disabled, true);
+  assert.equal(target.querySelector('.job-phase')?.textContent, 'Finalizing MP3');
+  assert.match(target.querySelector('.job-details')!.textContent!, /Direct MP3/);
+  assert.match(target.querySelector('.job-details')!.textContent!, /MP3 written: 5,000 bytes/);
+});
