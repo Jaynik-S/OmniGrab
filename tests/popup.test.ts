@@ -3,7 +3,7 @@ import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import type { MediaItem, TabState } from '../src/core/model.ts';
 import type { DownloadJob, DownloadStartRequest } from '../src/downloads/model.ts';
-import { renderSnapshot } from '../src/popup/view.ts';
+import { renderDownloads, renderSnapshot } from '../src/popup/view.ts';
 
 function item(url: string, more: Partial<MediaItem> = {}): MediaItem {
   return { id: url, url, type: 'hls', status: 'confirmed', methods: ['resource', 'manifest'],
@@ -621,4 +621,135 @@ test('Clear button in downloads dropdown clears finished history and resets clea
   const startBtn = target.querySelector<HTMLButtonElement>('.download-start')!;
   assert.equal(startBtn.disabled, false);
   assert.equal(startBtn.textContent, 'Download');
+});
+
+test('renderDownloads updates jobs, card controls, inline failures, and diagnostics in place without tearing down media nodes', async () => {
+  const { source, tab, intentStorage, record } = repeatSource();
+  const { document, target } = render([source]);
+  const requests: DownloadStartRequest[] = [];
+  let currentJobs: DownloadJob[] = [];
+  const makeOptions = (jobs: DownloadJob[]) => ({
+    jobs,
+    intentStorage,
+    start: async (req: DownloadStartRequest) => {
+      requests.push(req);
+      const queued = record(req.requestId, 'queued');
+      queued.selection.filename = req.filename ?? queued.selection.filename;
+      currentJobs = [queued];
+      return { ok: true as const, job: queued };
+    },
+    cancel: async (jobId: string) => ({ ok: true as const, job: currentJobs.find(j => j.id === jobId)! }),
+    retry: async (jobId: string) => ({ ok: true as const, job: currentJobs.find(j => j.id === jobId)! }),
+    clearHistory: async () => {
+      const settled = currentJobs.filter(j => j.phase === 'complete' || j.phase === 'failed');
+      currentJobs = currentJobs.filter(j => j.phase !== 'complete' && j.phase !== 'failed');
+      return { ok: true as const, jobs: currentJobs, clearedIds: settled.map(j => j.id), clearedRequestIds: settled.map(j => j.requestId) };
+    },
+  });
+
+  renderSnapshot(target, { tab, revision: 1 }, () => {}, makeOptions([]));
+
+  const article = target.querySelector<HTMLElement>('.primary-media article')!;
+  const preview = article.querySelector<HTMLElement>('.preview')!;
+  preview.style.background = 'center / cover url("data:image/jpeg;base64,abc")';
+  const filename = article.querySelector<HTMLInputElement>('input')!;
+  const quality = article.querySelector<HTMLSelectElement>('select')!;
+  const sourceDetails = article.querySelector<HTMLDetailsElement>('.source-details')!;
+  const renameDetails = article.querySelector<HTMLDetailsElement>('.rename')!;
+  const diagnostics = target.querySelector<HTMLDetailsElement>('.diagnostics')!;
+  const startButton = article.querySelector<HTMLButtonElement>('.download-start')!;
+
+  sourceDetails.open = true;
+  renameDetails.open = true;
+  diagnostics.open = true;
+  filename.value = 'Edited episode.mp4';
+  filename.dispatchEvent(new document.defaultView!.Event('input'));
+  filename.focus();
+  if (typeof filename.setSelectionRange === 'function') filename.setSelectionRange(2, 6);
+
+  const assertPreserved = () => {
+    assert.equal(target.querySelector('.primary-media article'), article);
+    assert.equal(target.querySelector('.primary-media .preview'), preview);
+    assert.equal(preview.style.background, 'center / cover url("data:image/jpeg;base64,abc")');
+    assert.equal(target.querySelector('.primary-media input'), filename);
+    assert.equal(filename.value, 'Edited episode.mp4');
+    assert.equal(target.querySelector('.primary-media select'), quality);
+    assert.equal(target.querySelector('.primary-media .source-details'), sourceDetails);
+    assert.equal(sourceDetails.open, true);
+    assert.equal(target.querySelector('.primary-media .rename'), renameDetails);
+    assert.equal(renameDetails.open, true);
+    assert.equal(target.querySelector('.diagnostics'), diagnostics);
+    assert.equal(diagnostics.open, true);
+    assert.equal(target.querySelector('.download-start'), startButton);
+  };
+
+  // Start a download via the mounted button.
+  startButton.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(requests.length, 1);
+  const firstRequestId = requests[0]!.requestId;
+
+  // Progress update via renderDownloads with a brand-new options object.
+  const processing: DownloadJob = {
+    ...currentJobs[0]!,
+    phase: 'processing',
+    progress: { phase: 'processing', inputBytes: 1024, outputBytes: 2048, seconds: 6, duration: 12 },
+  };
+  currentJobs = [processing];
+  renderDownloads(target, tab, makeOptions(currentJobs));
+  assertPreserved();
+  assert.equal(startButton.disabled, true);
+  assert.equal(startButton.textContent, 'Download started');
+  assert.equal(target.querySelector('.job-phase')?.textContent, 'Processing media');
+  assert.equal(target.querySelector<HTMLProgressElement>('.download-job progress')?.value, 6);
+  assert.ok(target.querySelector('.download-cancel'));
+  assert.equal(target.querySelector('.download-clear'), null);
+  assert.equal(target.querySelector('.download-jobs')!.nextElementSibling, diagnostics);
+
+  // Open .download-jobs and its child .job-details, then transition to failed.
+  target.querySelector<HTMLDetailsElement>('.download-jobs')!.open = true;
+  target.querySelector<HTMLDetailsElement>(`[data-job-id="${processing.id}"] .job-details`)!.open = true;
+
+  const failed: DownloadJob = {
+    ...processing,
+    phase: 'failed',
+    failure: { code: 'download-media-http-403', stage: 'media', httpStatus: 403, message: 'Server returned HTTP 403.' },
+  };
+  currentJobs = [failed];
+  renderDownloads(target, tab, makeOptions(currentJobs));
+  assertPreserved();
+  assert.equal(target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, true);
+  assert.equal(target.querySelector<HTMLDetailsElement>(`[data-job-id="${failed.id}"] .job-details`)!.open, true);
+  assert.equal(target.querySelector('.job-phase')?.textContent, 'Failed');
+  assert.ok(target.querySelector('.download-retry'));
+  assert.ok(target.querySelector('.download-clear'));
+  assert.equal(startButton.disabled, false);
+  assert.equal(startButton.textContent, 'Download again');
+  assert.match(article.querySelector('.download-unavailable')!.textContent!, /Server returned HTTP 403/);
+  assert.match(diagnostics.querySelector('.diagnostics-failed-downloads')!.textContent!, /1 failed download/);
+
+  // Transition to complete: diagnostics failed summary disappears, inline failure clears, Download again stays enabled.
+  const complete: DownloadJob = { ...processing, phase: 'complete', failure: undefined };
+  currentJobs = [complete];
+  renderDownloads(target, tab, makeOptions(currentJobs));
+  assertPreserved();
+  assert.equal(target.querySelector('.job-phase')?.textContent, 'Saved by Chrome');
+  assert.equal(diagnostics.querySelector('.diagnostics-failed-downloads'), null);
+  assert.equal(article.querySelector('.download-unavailable')!.textContent, '');
+  assert.equal(startButton.disabled, false);
+  assert.equal(startButton.textContent, 'Download again');
+
+  // Clicking the original mounted Download button after incremental updates uses the latest options.jobs and renews the intent.
+  startButton.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assertPreserved();
+  assert.equal(requests.length, 2);
+  assert.notEqual(requests[1]!.requestId, firstRequestId);
+  assert.equal(requests[1]!.filename, 'Edited episode.mp4');
+
+  // Clearing jobs removes .download-jobs while keeping media cards intact.
+  currentJobs = [];
+  renderDownloads(target, tab, makeOptions([]));
+  assertPreserved();
+  assert.equal(target.querySelector('.download-jobs'), null);
 });

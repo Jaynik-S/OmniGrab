@@ -16,6 +16,8 @@ export interface DownloadViewOptions {
   cancel?(jobId: string): Promise<JobOutcome>;
   retry?(jobId: string, requestId: string): Promise<JobOutcome>;
   clearHistory?(): Promise<ClearHistoryOutcome>;
+  /** Optional incremental redraw hook (e.g. popup controller's renderDownloadState). */
+  redraw?(): void;
   /** Small, bounded intent metadata survives a popup closing during a lost RPC response. */
   intentStorage?: Pick<Storage, 'getItem' | 'setItem'>;
 }
@@ -23,7 +25,10 @@ interface FormState { filename: string; variantId?: string; }
 interface Intent { key: string; id: string; jobId?: string; }
 interface ViewState {
   forms: Map<string, FormState>; intents: Intent[]; pending: Set<string>;
-  accepted: Set<string>; errors: Map<string, string>; redraw(): void;
+  accepted: Set<string>; errors: Map<string, string>;
+  options: DownloadViewOptions;
+  updaters: Map<HTMLElement, () => void>;
+  redraw(): void;
 }
 const states = new WeakMap<HTMLElement, ViewState>();
 const intentKey = 'popupDownloadIntents-v1';
@@ -63,9 +68,10 @@ function getState(target: HTMLElement, options: DownloadViewOptions, redraw: () 
       const stored: unknown = JSON.parse(options.intentStorage?.getItem(intentKey) ?? '[]');
       if (Array.isArray(stored)) intents = stored.filter((v): v is Intent => v && typeof v.key === 'string' && v.key.length <= 40_000 && typeof v.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v.id) && (v.jobId === undefined || text(v.jobId, 128))).slice(-50);
     } catch { /* Unavailable browser UI storage falls back to the current popup lifetime. */ }
-    state = { forms: new Map(), intents, pending: new Set(), accepted: new Set(), errors: new Map(), redraw };
+    state = { forms: new Map(), intents, pending: new Set(), accepted: new Set(), errors: new Map(), options, updaters: new Map(), redraw };
     states.set(target, state);
   }
+  state.options = options;
   state.redraw = redraw;
   return state;
 }
@@ -105,6 +111,12 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
   const document = target.ownerDocument;
   const state = getState(target, options, redraw);
   return {
+    updateSources(): void {
+      for (const [el, update] of state.updaters) {
+        if (!el.isConnected) { state.updaters.delete(el); continue; }
+        update();
+      }
+    },
     source(item: MediaItem, tab: TabState): HTMLElement {
       const section = element(document, 'section', undefined, 'download-controls');
       const reason = unavailable(item, tab);
@@ -120,7 +132,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       const filename = element(document, 'input') as HTMLInputElement;
       filename.type = 'text'; filename.maxLength = 255; filename.value = form.filename;
       filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', 'MP4 filename');
-      filename.addEventListener('input', () => { form.filename = filename.value; updateButton(); });
+      filename.addEventListener('input', () => { form.filename = filename.value; updateControls(); });
       filenameLabel.append(filename);
       const rename = element(document, 'details', undefined, 'rename');
       rename.append(element(document, 'summary', 'Rename'), filenameLabel);
@@ -135,30 +147,33 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : 'Source quality') as HTMLOptionElement;
         option.value = variant.id; option.selected = variant.id === form.variantId; quality.append(option);
       }
-      quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
+      quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateControls(); });
       if (!direct && (variants.length || selectedUnavailable())) { qualityLabel.append(quality); section.append(qualityLabel); }
       const selectionMessage = element(document, 'p', undefined, 'download-unavailable muted');
       selectionMessage.setAttribute('role', 'status');
       const button = element(document, 'button', 'Download', 'download-start') as HTMLButtonElement;
       button.type = 'button'; button.dataset.control = key + ':download';
       const intent = () => JSON.stringify(['start', key, form.variantId, form.filename]);
+      const errorFeedback = feedback(document, state, intent());
       function intentStatus() {
+        const currentOptions = state.options;
         const current = intent();
         const known = state.intents.find(i => i.key === current);
-        const previous = known && options.jobs.find(job => known.jobId ? job.id === known.jobId : job.requestId === known.id);
+        const previous = known && currentOptions.jobs.find(job => known.jobId ? job.id === known.jobId : job.requestId === known.id);
         const videoUrl = variants.find(variant => variant.id === form.variantId)?.url;
-        const unsettled = !!previous && !safelySettled(previous) || options.jobs.some(job =>
+        const unsettled = !!previous && !safelySettled(previous) || currentOptions.jobs.some(job =>
           job.selection.sourceUrl === item.url && (!videoUrl || job.selection.videoUrl === videoUrl) && !safelySettled(job));
         return { accepted: state.accepted.has(current) || !!known?.jobId || !!previous, renewable: !!previous && safelySettled(previous) && !unsettled, unsettled };
       }
-      function updateButton() {
+      function updateControls() {
+        const currentOptions = state.options;
         const current = intent();
         const { accepted, renewable, unsettled } = intentStatus();
         button.disabled = state.pending.has(current) || unsettled || accepted && !renewable || !form.filename.trim() || selectedUnavailable();
         // History may be below the popup viewport. Show the relevant error in
         // place, including after a popup reopen or a retry started in history.
         let latest: DownloadJob | undefined;
-        for (const job of options.jobs) {
+        for (const job of currentOptions.jobs) {
           const s = job.selection;
           if (s.tabId === tab.id && s.epoch === tab.epoch && s.mediaId === item.id &&
               s.instance === (item.instance ?? 0) && s.requestedVariantId === form.variantId &&
@@ -169,20 +184,24 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         selectionMessage.textContent = selectedUnavailable() ? 'Selected quality is no longer confirmed. Choose an available rendition.' :
           failure?.message ?? '';
         button.textContent = state.pending.has(current) ? 'Starting…' : renewable ? 'Download again' : accepted ? 'Download started' : 'Download';
+        errorFeedback.textContent = state.errors.get(current) ?? '';
       }
-      updateButton();
+      updateControls();
+      for (const el of state.updaters.keys()) if (!el.isConnected) state.updaters.delete(el);
+      state.updaters.set(section, updateControls);
       button.addEventListener('click', () => {
         const current = intent();
         if (button.disabled || state.pending.has(current)) return;
+        const currentOptions = state.options;
         // Renew only on this explicit click after the matching request has safely settled.
-        const request: DownloadStartRequest = { requestId: requestId(state, current, options, intentStatus().renewable), tabId: tab.id, epoch: tab.epoch,
+        const request: DownloadStartRequest = { requestId: requestId(state, current, currentOptions, intentStatus().renewable), tabId: tab.id, epoch: tab.epoch,
           mediaId: item.id, instance: item.instance ?? 0, filename: form.filename, ...(form.variantId ? { variantId: form.variantId } : {}) };
-        void perform(state, current, () => options.start(request), job => {
+        void perform(state, current, () => currentOptions.start(request), job => {
           const accepted = state.intents.find(intent => intent.key === current && intent.id === request.requestId);
-          if (accepted) { accepted.jobId = job.id; persistIntents(state, options); }
+          if (accepted) { accepted.jobId = job.id; persistIntents(state, state.options); }
         });
       });
-      section.append(button, selectionMessage, feedback(document, state, intent()), rename);
+      section.append(button, selectionMessage, errorFeedback, rename);
       return section;
     },
     jobs(tab?: TabState): HTMLElement {
@@ -205,11 +224,12 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         clearButton.setAttribute('aria-label', 'Clear finished downloads');
         clearButton.disabled = state.pending.has(clearKey);
         clearButton.addEventListener('click', () => {
-          if (clearButton.disabled || state.pending.has(clearKey)) return;
+          const clearHistory = state.options.clearHistory;
+          if (clearButton.disabled || state.pending.has(clearKey) || !clearHistory) return;
           state.pending.add(clearKey);
           state.errors.delete(clearKey);
           state.redraw();
-          void options.clearHistory!().then(outcome => {
+          void clearHistory().then(outcome => {
             if (outcome.ok) {
               const clearedJobIds = new Set(outcome.clearedIds);
               const clearedReqIds = new Set(outcome.clearedRequestIds);
@@ -221,7 +241,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
               }
               if (kept.length !== state.intents.length) {
                 state.intents = kept;
-                persistIntents(state, options);
+                persistIntents(state, state.options);
               }
             } else {
               state.errors.set(clearKey, `${outcome.error.code}: ${outcome.error.message}`);
@@ -282,7 +302,8 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
           button.disabled = blocked || state.pending.has(key) || state.accepted.has(key);
           button.addEventListener('click', () => {
             if (button.disabled) return;
-            void perform(state, key, () => cancel ? options.cancel!(job.id) : options.retry!(job.id, requestId(state, key, options)));
+            const currentOptions = state.options;
+            void perform(state, key, () => cancel ? currentOptions.cancel!(job.id) : currentOptions.retry!(job.id, requestId(state, key, currentOptions)));
           });
           article.append(button, feedback(document, state, key));
         }
