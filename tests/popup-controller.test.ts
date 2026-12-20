@@ -87,3 +87,102 @@ test('popup subscribes to separate job metadata without a snapshot feedback loop
     }
   }
 });
+
+test('copying a URL shows a transient status that auto-clears and is canceled by newer status updates', async () => {
+  const document = parseHTML('<html><body><button id="rescan"></button><p id="status"></p><main id="results"></main></body></html>').document;
+  const mediaUrl = 'https://cdn.test/master.m3u8';
+  const tab: TabState = {
+    id: 7, epoch: 1, url: 'https://page.test/watch', title: 'Watch', documents: { 0: 'doc' },
+    media: {
+      [mediaUrl]: {
+        id: mediaUrl, url: mediaUrl, type: 'hls', status: 'confirmed', methods: ['manifest'],
+        frameIds: [0], documentIds: ['doc'], elementIds: [], firstSeen: 1_000, lastSeen: 2_000,
+        variants: [], childUrls: [], segmentUrls: [], protected: false,
+      },
+    },
+    updatedAt: 2_000, errors: [], dropped: 0,
+  };
+  let changed!: (changes: any, area: string) => void;
+  const chrome = {
+    tabs: { query: async () => [{ id: 7 }], onActivated: { addListener: () => {} } },
+    storage: { onChanged: { addListener: (fn: typeof changed) => { changed = fn; } } },
+    runtime: {
+      sendMessage: async (message: any) => {
+        if (message.type === 'download-snapshot') return { ok: true, jobs: [] };
+        if (message.type === 'snapshot') return { tab, revision: 1 };
+        throw Error(`Unexpected message: ${message.type}`);
+      },
+    },
+  };
+  const copied: string[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const captured: Array<{ id: number; fn: () => void; ms: number; cleared: boolean }> = [];
+  let nextFakeId = 900_000;
+  const originals = ['document', 'chrome', 'localStorage', 'navigator', 'setTimeout', 'clearTimeout']
+    .map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  try {
+    Object.defineProperty(globalThis, 'document', { value: document, configurable: true });
+    Object.defineProperty(globalThis, 'chrome', { value: chrome, configurable: true });
+    Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null, setItem: () => {} }, configurable: true });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText: async (text: string) => { copied.push(text); } } },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'setTimeout', {
+      value: ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+        if (ms === 2500) {
+          const entry = { id: ++nextFakeId, fn: () => fn(...args), ms, cleared: false };
+          captured.push(entry);
+          return entry.id as unknown as ReturnType<typeof setTimeout>;
+        }
+        return realSetTimeout(fn, ms, ...args);
+      }) as typeof setTimeout,
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, 'clearTimeout', {
+      value: ((id: ReturnType<typeof setTimeout> | undefined) => {
+        const entry = captured.find(item => item.id === (id as unknown as number));
+        if (entry) { entry.cleared = true; return; }
+        return realClearTimeout(id);
+      }) as typeof clearTimeout,
+      configurable: true,
+    });
+
+    const moduleUrl = new URL('../src/popup/index.ts', import.meta.url);
+    moduleUrl.searchParams.set('case', 'transient-status');
+    await import(moduleUrl.href);
+    await new Promise(resolve => realSetTimeout(resolve, 20));
+
+    const statusEl = document.querySelector<HTMLElement>('#status')!;
+    const copyButton = document.querySelector<HTMLButtonElement>('button[aria-label^="Copy URL"]')!;
+    assert.ok(copyButton, 'Copy URL button must render');
+
+    // 1. Copying sets transient status and auto-clears after 2500ms.
+    copyButton.click();
+    await new Promise(resolve => realSetTimeout(resolve, 0));
+    assert.deepEqual(copied, [mediaUrl]);
+    assert.equal(statusEl.textContent, 'URL copied.');
+    assert.equal(captured.length, 1);
+    assert.equal(captured[0]!.ms, 2500);
+    assert.equal(captured[0]!.cleared, false);
+    captured[0]!.fn();
+    assert.equal(statusEl.textContent, '');
+
+    // 2. A newer status update before 2500ms cancels the transient timer so it is not cleared prematurely.
+    copyButton.click();
+    await new Promise(resolve => realSetTimeout(resolve, 0));
+    assert.equal(statusEl.textContent, 'URL copied.');
+    assert.equal(captured.length, 2);
+    assert.equal(captured[1]!.cleared, false);
+
+    changed({ downloadState: { newValue: null } }, 'local');
+    assert.equal(captured[1]!.cleared, true);
+    assert.equal(statusEl.textContent, 'Download metadata is unavailable. Reopen the popup to check recovery.');
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});

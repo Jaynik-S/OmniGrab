@@ -775,3 +775,127 @@ test('Show in folder button renders only on completed downloads with a browserDo
   assert.match(target.querySelector('[data-job-id="job-done"] .error')!.textContent!, /Could not open the downloaded file in its folder\./);
   assert.equal(button().disabled, false);
 });
+
+test('starting a download auto-expands Downloads for both first and subsequent jobs without overriding manual collapse', async () => {
+  const { source, tab, record } = repeatSource();
+  // Case 1: 0 -> 1 job
+  {
+    const { target } = render([source]);
+    const options = {
+      jobs: [] as DownloadJob[],
+      start: async (req: DownloadStartRequest) => {
+        const queued = record(req.requestId, 'queued');
+        options.jobs = [queued];
+        return { ok: true as const, job: queued };
+      },
+    };
+    const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+    refresh();
+    assert.equal(target.querySelector('.download-jobs'), null);
+    target.querySelector<HTMLButtonElement>('.download-start')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const drawer = target.querySelector<HTMLDetailsElement>('.download-jobs')!;
+    assert.ok(drawer);
+    assert.equal(drawer.hasAttribute('open'), true);
+    assert.equal(drawer.open, true);
+    // User manually collapses Downloads; subsequent refreshes must keep it closed.
+    drawer.open = false;
+    drawer.removeAttribute('open');
+    refresh();
+    const afterCollapse = target.querySelector<HTMLDetailsElement>('.download-jobs')!;
+    assert.equal(afterCollapse.hasAttribute('open'), false);
+    assert.equal(!!afterCollapse.open, false);
+  }
+
+  // Case 2: jobs already exist and drawer is collapsed
+  {
+    const { target } = render([source]);
+    const earlier = job('complete');
+    const options = {
+      jobs: [earlier] as DownloadJob[],
+      start: async (req: DownloadStartRequest) => {
+        const queued = record(req.requestId, 'queued');
+        options.jobs = [earlier, queued];
+        return { ok: true as const, job: queued };
+      },
+    };
+    const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+    refresh();
+    assert.equal(target.querySelector('.download-jobs')!.hasAttribute('open'), false);
+    target.querySelector<HTMLButtonElement>('.download-start')!.click();
+    // Expanded immediately on the click redraw while pending.
+    assert.equal(target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, true);
+    assert.equal(target.querySelector('.download-jobs')!.hasAttribute('open'), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const drawer = target.querySelector<HTMLDetailsElement>('.download-jobs')!;
+    assert.equal(drawer.open, true);
+    drawer.open = false;
+    drawer.removeAttribute('open');
+    refresh();
+    assert.equal(!!target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, false);
+  }
+
+  // Case 3: failed start when jobs was empty does not leave a stale pending expand flag
+  {
+    const { target } = render([source]);
+    const options = {
+      jobs: [] as DownloadJob[],
+      start: async () => ({ ok: false as const, error: { code: 'rejected', message: 'Failed to start' } }),
+    };
+    const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+    refresh();
+    target.querySelector<HTMLButtonElement>('.download-start')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    options.jobs = [job('complete')];
+    refresh();
+    assert.equal(target.querySelector('.download-jobs')!.hasAttribute('open'), false);
+  }
+});
+
+test('pressing Enter in the Rename input closes Rename and starts download only when enabled', async () => {
+  const { source, tab, record } = repeatSource();
+  const { document, target } = render([source]);
+  const requests: DownloadStartRequest[] = [];
+  const options = {
+    jobs: [] as DownloadJob[],
+    start: async (req: DownloadStartRequest) => {
+      requests.push(req);
+      const queued = record(req.requestId, 'queued');
+      options.jobs = [queued];
+      return { ok: true as const, job: queued };
+    },
+  };
+  const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+  refresh();
+
+  // Disabled button (whitespace-only filename): Enter closes Rename without starting.
+  const renameBefore = target.querySelector<HTMLDetailsElement>('.rename')!;
+  renameBefore.open = true;
+  renameBefore.setAttribute('open', '');
+  const inputBefore = target.querySelector<HTMLInputElement>('.rename input')!;
+  inputBefore.value = '   ';
+  inputBefore.dispatchEvent(new document.defaultView!.Event('input'));
+  assert.equal(target.querySelector<HTMLButtonElement>('.download-start')!.disabled, true);
+  const disabledEnter = Object.assign(new document.defaultView!.Event('keydown', { cancelable: true }), { key: 'Enter' });
+  inputBefore.dispatchEvent(disabledEnter);
+  assert.equal(disabledEnter.defaultPrevented, true);
+  assert.equal(target.querySelector('.rename')!.hasAttribute('open'), false);
+  assert.equal(requests.length, 0);
+
+  // Enabled button: Enter closes Rename and starts the download with the edited filename.
+  const renameEnabled = target.querySelector<HTMLDetailsElement>('.rename')!;
+  renameEnabled.open = true;
+  renameEnabled.setAttribute('open', '');
+  const inputEnabled = target.querySelector<HTMLInputElement>('.rename input')!;
+  inputEnabled.value = 'Custom Name.mp4';
+  inputEnabled.dispatchEvent(new document.defaultView!.Event('input'));
+  assert.equal(target.querySelector<HTMLButtonElement>('.download-start')!.disabled, false);
+  const enabledEnter = Object.assign(new document.defaultView!.Event('keydown', { cancelable: true }), { key: 'Enter' });
+  inputEnabled.dispatchEvent(enabledEnter);
+  assert.equal(enabledEnter.defaultPrevented, true);
+  assert.equal(target.querySelector('.rename')!.hasAttribute('open'), false);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.filename, 'Custom Name.mp4');
+  assert.equal(target.querySelector('.rename')!.hasAttribute('open'), false);
+});

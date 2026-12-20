@@ -25,7 +25,7 @@ interface FormState { filename: string; variantId?: string; }
 interface Intent { key: string; id: string; jobId?: string; }
 interface ViewState {
   forms: Map<string, FormState>; intents: Intent[]; pending: Set<string>;
-  accepted: Set<string>; errors: Map<string, string>; redraw(): void;
+  accepted: Set<string>; errors: Map<string, string>; openDownloads: boolean; redraw(): void;
 }
 const states = new WeakMap<HTMLElement, ViewState>();
 const intentKey = 'popupDownloadIntents-v1';
@@ -65,7 +65,7 @@ function getState(target: HTMLElement, options: DownloadViewOptions, redraw: () 
       const stored: unknown = JSON.parse(options.intentStorage?.getItem(intentKey) ?? '[]');
       if (Array.isArray(stored)) intents = stored.filter((v): v is Intent => v && typeof v.key === 'string' && v.key.length <= 40_000 && typeof v.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v.id) && (v.jobId === undefined || text(v.jobId, 128))).slice(-50);
     } catch { /* Unavailable browser UI storage falls back to the current popup lifetime. */ }
-    state = { forms: new Map(), intents, pending: new Set(), accepted: new Set(), errors: new Map(), redraw };
+    state = { forms: new Map(), intents, pending: new Set(), accepted: new Set(), errors: new Map(), openDownloads: false, redraw };
     states.set(target, state);
   }
   state.redraw = redraw;
@@ -124,7 +124,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', 'MP4 filename');
       filename.addEventListener('input', () => { form.filename = filename.value; updateButton(); });
       filenameLabel.append(filename);
-      const rename = element(document, 'details', undefined, 'rename');
+      const rename = element(document, 'details', undefined, 'rename') as HTMLDetailsElement;
       rename.append(element(document, 'summary', 'Rename'), filenameLabel);
       const qualityLabel = element(document, 'label', undefined, 'quality');
       const quality = element(document, 'select') as HTMLSelectElement;
@@ -176,19 +176,41 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       button.addEventListener('click', () => {
         const current = intent();
         if (button.disabled || state.pending.has(current)) return;
+        state.openDownloads = true;
         // Renew only on this explicit click after the matching request has safely settled.
         const request: DownloadStartRequest = { requestId: requestId(state, current, options, intentStatus().renewable), tabId: tab.id, epoch: tab.epoch,
           mediaId: item.id, instance: item.instance ?? 0, filename: form.filename, ...(form.variantId ? { variantId: form.variantId } : {}) };
-        void perform(state, current, () => options.start(request), job => {
+        void perform(state, current, async () => {
+          try {
+            const outcome = await options.start(request);
+            if (!outcome.ok && state.openDownloads) state.openDownloads = false;
+            return outcome;
+          } catch (error) {
+            if (state.openDownloads) state.openDownloads = false;
+            throw error;
+          }
+        }, job => {
           const accepted = state.intents.find(intent => intent.key === current && intent.id === request.requestId);
           if (accepted) { accepted.jobId = job.id; persistIntents(state, options); }
         });
+      });
+      filename.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        rename.open = false;
+        rename.removeAttribute('open');
+        if (!button.disabled) button.click();
       });
       section.append(button, selectionMessage, feedback(document, state, intent()), rename);
       return section;
     },
     jobs(tab?: TabState): HTMLElement {
-      const section = element(document, 'details', undefined, 'download-jobs');
+      const section = element(document, 'details', undefined, 'download-jobs') as HTMLDetailsElement;
+      if (state.openDownloads) {
+        section.open = true;
+        section.setAttribute('open', '');
+        state.openDownloads = false;
+      }
       const summary = element(document, 'summary', 'Downloads');
       const running = options.jobs.filter(job => active.has(job.phase)).length;
       const failed = options.jobs.filter(job => job.phase === 'failed' || job.phase === 'interrupted').length;
