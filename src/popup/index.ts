@@ -2,7 +2,7 @@ import { clearPreviews } from './previews.ts';
 import { renderSnapshot } from './view.ts';
 import type { SnapshotResponse } from './view.ts';
 import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
-import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
+import type { ClearHistoryOutcome, JobOutcome, ShowOutcome } from '../downloads/coordinator.ts';
 
 const results = document.querySelector<HTMLElement>('#results')!;
 const status = document.querySelector<HTMLElement>('#status')!;
@@ -30,6 +30,11 @@ function render() {
         jobsRevision++;
         render();
       }
+      return outcome;
+    },
+    show: async jobId => {
+      const outcome = await chrome.runtime.sendMessage({ type: 'download-show', jobId }) as ShowOutcome;
+      if (!outcome || typeof outcome.ok !== 'boolean') throw new Error('Invalid download show response');
       return outcome;
     },
   });

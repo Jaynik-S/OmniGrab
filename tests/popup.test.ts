@@ -725,3 +725,53 @@ test('displays readable MB and Mbps units in source details and quality selector
   assert.deepEqual(options, ['2.5 Mbps', '850 kbps']);
   assert.match(hlsCard.querySelector('.source-details')!.textContent!, /2\.5 Mbps/);
 });
+
+test('Show in folder button renders only on completed downloads with a browserDownloadId, stays reusable, and shows inline errors', async () => {
+  const { target } = render([]);
+  const completed: DownloadJob = { ...job('complete'), id: 'job-done', browserDownloadId: 99 };
+  const withoutId: DownloadJob = { ...job('complete'), id: 'job-no-id' };
+  const activeJob: DownloadJob = { ...job('processing'), id: 'job-active', browserDownloadId: 100 };
+  const shown: string[] = [];
+  let mode: 'ok' | 'error' | 'reject' = 'ok';
+  const options = {
+    jobs: [completed, withoutId, activeJob],
+    start: async () => { throw Error('unused'); },
+    show: async (jobId: string) => {
+      shown.push(jobId);
+      if (mode === 'reject') throw Error('IPC failed');
+      if (mode === 'error') return { ok: false as const, error: { code: 'download-file-unavailable', message: 'The saved file is no longer available in Chrome downloads.' } };
+      return { ok: true as const };
+    },
+  };
+  renderSnapshot(target, { revision: 1 }, () => {}, options);
+
+  assert.equal(target.querySelector('[data-job-id="job-no-id"] .download-show'), null);
+  assert.equal(target.querySelector('[data-job-id="job-active"] .download-show'), null);
+
+  const button = () => target.querySelector<HTMLButtonElement>('[data-job-id="job-done"] .download-show')!;
+  assert.ok(button());
+  assert.equal(button().textContent, 'Show in folder');
+  assert.equal(button().disabled, false);
+
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(shown, ['job-done']);
+  assert.equal(button().disabled, false, 'Show in folder remains clickable after succeeding');
+  assert.equal(button().textContent, 'Show in folder');
+
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(shown, ['job-done', 'job-done']);
+
+  mode = 'error';
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(target.querySelector('[data-job-id="job-done"] .error')!.textContent!, /download-file-unavailable: The saved file is no longer available/);
+  assert.equal(button().disabled, false);
+
+  mode = 'reject';
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(target.querySelector('[data-job-id="job-done"] .error')!.textContent!, /Could not open the downloaded file in its folder\./);
+  assert.equal(button().disabled, false);
+});

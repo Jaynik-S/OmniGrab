@@ -1,7 +1,7 @@
 import type { MediaItem, TabState } from '../core/model.ts';
 import { directMp4 } from '../core/classify.ts';
 import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
-import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
+import type { ClearHistoryOutcome, JobOutcome, ShowOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
 import { formatBitrate, formatBytePair, formatBytes, formatDuration } from './format.ts';
 
@@ -17,6 +17,7 @@ export interface DownloadViewOptions {
   cancel?(jobId: string): Promise<JobOutcome>;
   retry?(jobId: string, requestId: string): Promise<JobOutcome>;
   clearHistory?(): Promise<ClearHistoryOutcome>;
+  show?(jobId: string): Promise<ShowOutcome>;
   /** Small, bounded intent metadata survives a popup closing during a lost RPC response. */
   intentStorage?: Pick<Storage, 'getItem' | 'setItem'>;
 }
@@ -286,7 +287,34 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
           technical.append(element(document, 'p', [stage && stages[stage], httpStatus && `HTTP ${httpStatus}`, code]
             .filter(Boolean).join(' · '), 'muted'));
         }
-        if (job.phase === 'complete') article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
+        if (job.phase === 'complete') {
+          article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
+          if (job.browserDownloadId !== undefined && options.show) {
+            const key = JSON.stringify(['show', job.id]);
+            const button = element(document, 'button', state.pending.has(key) ? 'Opening…' : 'Show in folder', 'download-show') as HTMLButtonElement;
+            button.type = 'button';
+            button.dataset.control = key;
+            button.disabled = state.pending.has(key);
+            button.addEventListener('click', () => {
+              if (button.disabled || state.pending.has(key)) return;
+              state.pending.add(key);
+              state.errors.delete(key);
+              state.redraw();
+              void (async () => {
+                try {
+                  const outcome = await options.show!(job.id);
+                  if (!outcome.ok) state.errors.set(key, `${outcome.error.code}: ${outcome.error.message}`);
+                } catch {
+                  state.errors.set(key, 'Could not open the downloaded file in its folder.');
+                } finally {
+                  state.pending.delete(key);
+                  state.redraw();
+                }
+              })();
+            });
+            article.append(button, feedback(document, state, key));
+          }
+        }
         const cleanupPending = !active.has(job.phase) && !!(job.attachment || job.tempFile);
         if (cleanupPending) article.append(element(document, 'p', 'Finishing resource cleanup. Retry becomes available when cleanup completes.', 'muted'));
         const blocked = cleanupPending || job.failure?.code === 'download-save-uncertain';
