@@ -10,14 +10,17 @@ import { persistedText } from '../core/limits.ts';
 import { DownloadStore } from '../downloads/store.ts';
 import { createDownloadCoordinator, trustedPopup } from '../downloads/coordinator.ts';
 import { createBrowserDownloadAdapter } from '../downloads/browser-adapter.ts';
-import type { DownloadStartRequest } from '../downloads/model.ts';
+import type { DownloadStartRequest, DownloadState } from '../downloads/model.ts';
 import { createBadgeController } from './badge.ts';
 
 const KEY = 'detectionState';
+let latestSnapshot: Snapshot | undefined;
+let latestDownloads: DownloadState | undefined;
 const store = new DetectionStore({
   load: async () => (await chrome.storage.session.get(KEY))[KEY] as Snapshot | undefined,
   save: async snapshot => {
     await chrome.storage.session.set({ [KEY]: snapshot });
+    latestSnapshot = snapshot;
     void badge.syncActiveTabs();
   },
 });
@@ -29,12 +32,13 @@ const downloadStore = new DownloadStore({
   load: async () => (await chrome.storage.local.get('downloadState')).downloadState,
   save: async state => {
     await chrome.storage.local.set({ downloadState: state });
+    latestDownloads = state;
     void badge.syncActiveTabs();
   },
 });
 const badge = createBadgeController({
-  readSnapshot: () => store.read(),
-  readDownloads: () => downloadStore.read(),
+  readSnapshot: async () => latestSnapshot ?? (latestSnapshot ??= await store.read()),
+  readDownloads: async () => latestDownloads ?? (latestDownloads ??= await downloadStore.read()),
 });
 const downloadAdapter = createBrowserDownloadAdapter(() => store.read(), selection => {
   const token = lifecycle.capture(selection.tabId, selection.frameId);
@@ -247,9 +251,13 @@ chrome.runtime.onMessage.addListener((raw, sender, reply) => {
   void message(raw, sender).then(reply, error => reply({ error: error instanceof Error ? error.message : String(error) }));
   return true;
 });
-void downloads.reconcile().then(() => badge.syncActiveTabs()).catch(report);
+void downloads.reconcile().then(result => {
+  latestDownloads ??= { version: 1, jobs: result.jobs };
+  return badge.syncActiveTabs();
+}).catch(report);
 
 void store.read().then(async restored => {
+  latestSnapshot ??= restored;
   const tokens = new Map(Object.keys(restored.tabs).map(Number).map(tabId => [tabId, lifecycle.capture(tabId, 0)]));
   const tabs = await chrome.tabs.query({});
   const open = new Set(tabs.map(t => t.id));
