@@ -3,6 +3,7 @@ import type { DownloadPlan, ResourceGrant } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
 import type { RemuxSourceAdapter } from './remux-source.ts';
 import { fragmentVideoLead } from './mp4-timing.ts';
+import { httpUrl } from './validation.ts';
 
 function signature(value: unknown): string {
   if (value instanceof ArrayBuffer) return [...new Uint8Array(value)].join(',');
@@ -17,13 +18,23 @@ interface SegmentDescriptor extends ResourceGrant {
 
 /** Keep current MAP and resolved inclusive byte ranges; timing remains owned by the original Input. */
 function* segments(plan: DownloadPlan): Generator<SegmentDescriptor> {
-  const separateAudio = plan.selection.audioUrl !== plan.selection.videoUrl ? plan.selection.audioUrl : undefined;
-  const playlists = [{ url: plan.selection.videoUrl, video: true, audio: !separateAudio },
-    ...(separateAudio ? [{ url: separateAudio, video: false, audio: true }] : [])];
+  const videoTrack = plan.tracks?.video ?? { url: plan.selection.videoUrl, format: 'hls' as const };
+  const audioTrack = plan.tracks
+    ? plan.tracks.audio
+    : (plan.selection.audioUrl && plan.selection.audioUrl !== plan.selection.videoUrl
+      ? { url: plan.selection.audioUrl, format: 'hls' as const }
+      : undefined);
+  const separateAudio = audioTrack && (audioTrack.url !== videoTrack.url || audioTrack.format !== videoTrack.format)
+    ? audioTrack
+    : undefined;
+  const playlists: Array<{ url: string; video: boolean; audio: boolean }> = [];
+  if (videoTrack.format === 'hls') playlists.push({ url: videoTrack.url, video: true, audio: !separateAudio });
+  if (separateAudio?.format === 'hls') playlists.push({ url: separateAudio.url, video: false, audio: true });
   for (const playlist of playlists) {
     const manifest = plan.manifests.find(entry => entry.url === playlist.url);
     if (!manifest) throw new Error('Selected playlist is missing');
-    const parsed = parseDownloadHls(manifest.text, playlist.url, playlist.url);
+    const baseUrl = httpUrl(playlist.url) ? playlist.url : plan.selection.sourceUrl;
+    const parsed = parseDownloadHls(manifest.text, baseUrl, baseUrl);
     if (parsed.master) throw new Error('Selected playlist must contain media');
     let map = ''; let mapGrant: ResourceGrant | undefined; let duration = ''; let resource = 0;
     for (const raw of parsed.text.split('\n')) {
@@ -76,6 +87,7 @@ export async function validateSegmentConfigurations(plan: DownloadPlan, sources:
 export async function prepareSegmentValidation(plan: DownloadPlan, sources: RemuxSourceAdapter,
   video: InputVideoTrack, audio: InputAudioTrack): Promise<number> {
   const descriptors = [...segments(plan)];
+  if (!descriptors.length) return 0;
   const first = descriptors.find(segment => segment.video);
   const lead = first?.map ? fragmentVideoLead(await sources.metadataPrefix(first.map), await sources.metadataPrefix(first)) : 0;
   const byUrl = new Map(descriptors.map(segment => [segment.url, segment]));

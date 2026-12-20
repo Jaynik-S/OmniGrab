@@ -51,15 +51,19 @@ function sourceKey(tab: TabState, item: MediaItem): string {
 function unavailable(item: MediaItem, tab: TabState): string | undefined {
   if (item.type === 'blob' || !httpUrl(item.url)) return 'A local blob is not a downloadable remote source.';
   if (item.type === 'direct' && !directOutput(item)) return 'Only confirmed, complete MP4, WebM, and supported audio files can be saved directly.';
-  if (item.type !== 'hls' && item.type !== 'direct') return 'Downloads support HLS video and direct MP4, WebM, and supported audio files.';
+  if (item.type !== 'hls' && item.type !== 'dash' && item.type !== 'direct') return 'Downloads support HLS, DASH VOD, and direct MP4, WebM, and supported audio files.';
   if (!item.frameIds.some(frame => item.documentIds.includes(tab.documents[frame]))) return 'The source document is no longer available. Rescan the page.';
   if (item.type === 'direct') return;
-  if (item.status !== 'confirmed') return 'Confirm the HLS source before downloading.';
-  if (audioOnly(item)) return 'Audio-only HLS playlists are not supported yet.';
+  const protocol = item.type === 'dash' ? 'DASH' : 'HLS';
+  if (item.status !== 'confirmed') return `Confirm the ${protocol} source before downloading.`;
+  if (audioOnly(item)) return `Audio-only ${protocol} playlists are not supported yet.`;
   if (item.protected === true) return 'Protected media is not supported.';
   if (item.protected !== false) return 'Source protection has not been checked yet.';
-  if (item.live === true) return 'Live HLS is not supported; a complete VOD source is required.';
-  if (item.variants.length && !item.variants.some(v => v.kind === 'video' && httpUrl(v.url))) return 'No supported video rendition was confirmed.';
+  if (item.live === true) return `Live ${protocol} is not supported; a complete VOD source is required.`;
+  const hasVideo = item.type === 'dash'
+    ? item.variants.some(v => v.kind === 'video' && (v.url === undefined || httpUrl(v.url)))
+    : !item.variants.length || item.variants.some(v => v.kind === 'video' && httpUrl(v.url));
+  if (!hasVideo) return 'No supported video rendition was confirmed.';
 }
 function getState(target: HTMLElement, options: DownloadViewOptions, redraw: () => void): ViewState {
   let state = states.get(target);
@@ -125,7 +129,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       const direct = item.type === 'direct';
       const output = direct ? (directOutput(item) ?? 'mp4') : 'mp4';
       const key = sourceKey(tab, item);
-      const variants = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
+      const variants = item.variants.filter(v => item.type === 'dash'
+        ? v.kind === 'video' && (v.url === undefined || httpUrl(v.url))
+        : v.kind === 'video' && httpUrl(v.url))
         .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0));
       const form = state.forms.get(key) ?? { filename: safeFilename(item.title || tab.title || (audioOnly(item) ? 'audio' : 'video'), output), variantId: variants[0]?.id };
       state.forms.set(key, form);
@@ -164,7 +170,11 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         const previous = known && currentOptions.jobs.find(job => known.jobId ? job.id === known.jobId : job.requestId === known.id);
         const videoUrl = variants.find(variant => variant.id === form.variantId)?.url;
         const unsettled = !!previous && !safelySettled(previous) || currentOptions.jobs.some(job =>
-          job.selection.sourceUrl === item.url && (!videoUrl || job.selection.videoUrl === videoUrl) && !safelySettled(job));
+          job.selection.sourceUrl === item.url &&
+          (item.type === 'dash'
+            ? job.selection.requestedVariantId === form.variantId
+            : (!videoUrl || job.selection.videoUrl === videoUrl)) &&
+          !safelySettled(job));
         return { accepted: state.accepted.has(current) || !!known?.jobId || !!previous, renewable: !!previous && safelySettled(previous) && !unsettled, unsettled };
       }
       function updateControls() {
@@ -270,9 +280,9 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         article.append(element(document, 'p', `${sameSource ? 'Current source' : 'Earlier / other source'} · ${outputLabel}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const technical = element(document, 'details', undefined, 'job-details');
         technical.append(element(document, 'summary', 'Download details'),
-          element(document, 'p', `Job ${job.id} · Tab ${job.selection.tabId} · ${job.selection.direct ? `Direct ${outputLabel}` : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
+          element(document, 'p', `Job ${job.id} · Tab ${job.selection.tabId} · ${job.selection.direct ? `Direct ${outputLabel}` : job.selection.protocol === 'dash' ? 'DASH to MP4' : 'HLS to MP4'}${job.selection.height ? ` · ${job.selection.height}p` : ''}`, 'muted'));
         const phase = job.phase === 'processing' && job.progress.phase === 'finalizing' ? `Finalizing ${outputLabel}` : {
-          queued: 'Queued', resolving: job.selection.direct ? 'Preparing file' : 'Resolving HLS', processing: job.selection.direct ? 'Copying media' : 'Processing media', 'ready-to-save': 'Preparing browser save',
+          queued: 'Queued', resolving: job.selection.direct ? 'Preparing file' : job.selection.protocol === 'dash' ? 'Resolving DASH' : 'Resolving HLS', processing: job.selection.direct ? 'Copying media' : 'Processing media', 'ready-to-save': 'Preparing browser save',
           saving: 'Saving in Chrome', complete: 'Saved by Chrome', canceled: 'Canceled', interrupted: 'Interrupted', failed: 'Failed',
         }[job.phase];
         article.append(element(document, 'p', phase, 'job-phase'));

@@ -176,3 +176,36 @@ test('accepts direct WebM and audio jobs with matching tempFile extensions while
   assert.equal((await badStore.read()).jobs.length, 0);
   assert.ok(badStore.error);
 });
+
+test('persists clear-DASH protocol selections, distinguishes DASH variants sharing source URL, and rejects direct+dash', async () => {
+  const dashBase: DownloadJob = {
+    version: 1, id: 'dash-a', requestId: 'req-dash-a', phase: 'queued', createdAt: 1, updatedAt: 2,
+    selection: {
+      tabId: 7, epoch: 3, mediaId: 'https://media.test/manifest.mpd', instance: 1,
+      pageUrl: 'https://page.test/watch', frameId: 0, documentId: 'doc',
+      sourceUrl: 'https://media.test/manifest.mpd', videoUrl: 'https://media.test/manifest.mpd',
+      protocol: 'dash', requestedVariantId: 'dash:0', width: 1280, height: 720,
+      filename: 'dash720.mp4', output: 'mp4',
+    },
+    progress: { phase: 'processing', inputBytes: 0, outputBytes: 0 },
+  };
+  const dashOtherQuality: DownloadJob = {
+    ...dashBase, id: 'dash-b', requestId: 'req-dash-b',
+    selection: { ...dashBase.selection, requestedVariantId: 'dash:1', width: 1920, height: 1080, filename: 'dash1080.mp4' },
+  };
+  const store = new DownloadStore({ load: async () => state(dashBase, dashOtherQuality), save: async () => {} });
+  const restored = await store.read();
+  assert.equal(restored.jobs.length, 2);
+  assert.equal(restored.jobs[0].selection.protocol, 'dash');
+  await assert.rejects(
+    store.dispatch(s => ({ ...s, jobs: [...s.jobs, { ...dashBase, id: 'dash-dup', requestId: 'req-dash-dup' }] })),
+    /duplicate/i,
+  );
+  const badDirectDash: DownloadJob = {
+    ...dashBase, id: 'bad-direct-dash', requestId: 'req-bad',
+    selection: { ...dashBase.selection, direct: { bytes: 100 }, requestedVariantId: undefined },
+  };
+  const badStore = new DownloadStore({ load: async () => state(badDirectDash), save: async () => {} });
+  assert.equal((await badStore.read()).jobs.length, 0);
+  assert.ok(badStore.error);
+});

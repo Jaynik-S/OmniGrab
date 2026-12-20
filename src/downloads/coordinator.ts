@@ -183,7 +183,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
     if(d.store.error)return error('download-metadata-unavailable');
     const existing=jobs.find(j=>j.requestId===request?.requestId);if(existing)return {ok:true,job:existing};
     const selection=await d.select(request);if(!await d.validate(selection))return error('download-stale-selection');
-    const same=jobs.find(j=>!isTerminalPhase(j.phase)&&j.selection.sourceUrl===selection.sourceUrl&&j.selection.videoUrl===selection.videoUrl&&j.selection.audioUrl===selection.audioUrl);if(same)return {ok:true,job:same};
+    const same=jobs.find(j=>!isTerminalPhase(j.phase)&&j.selection.sourceUrl===selection.sourceUrl&&j.selection.videoUrl===selection.videoUrl&&j.selection.audioUrl===selection.audioUrl&&j.selection.protocol===selection.protocol&&(selection.protocol!=='dash'||j.selection.requestedVariantId===selection.requestedVariantId));if(same)return {ok:true,job:same};
     if(jobs.filter(j=>j.phase==='queued').length>=2)return error('download-queue-full');
     const time=now();const job: DownloadJob={version:1,id:uuid(),requestId:request.requestId,selection,phase:'queued',createdAt:time,updatedAt:time,progress:{phase:'processing',inputBytes:0,outputBytes:0}};
     await d.store.dispatch(s=>({...s,jobs:[...s.jobs,job]}));return {ok:true,job};

@@ -30,11 +30,12 @@ export function safeFilename(value: string, extension: DownloadOutput = 'mp4'): 
 
 export function validSelection(value: unknown): value is DownloadSelection {
   return record(value) && onlyKeys(value, ['tabId', 'epoch', 'mediaId', 'instance', 'pageUrl', 'frameId', 'documentId',
-    'sourceUrl', 'videoUrl', 'audioUrl', 'requestedVariantId', 'width', 'height', 'filename', 'output', 'direct']) &&
+    'sourceUrl', 'videoUrl', 'audioUrl', 'protocol', 'requestedVariantId', 'width', 'height', 'filename', 'output', 'direct']) &&
+    optional(value.protocol, protocol => protocol === 'hls' || protocol === 'dash') &&
     optional(value.direct, direct => record(direct) && onlyKeys(direct, ['bytes', 'duration']) &&
       optional(direct.duration, duration => typeof duration === 'number' && Number.isFinite(duration) && duration > 0) &&
       optional(direct.bytes, size => natural(size) && size > 0) && value.sourceUrl === value.videoUrl &&
-      value.audioUrl === undefined && value.requestedVariantId === undefined) &&
+      value.audioUrl === undefined && value.requestedVariantId === undefined && value.protocol !== 'dash') &&
     natural(value.tabId) && natural(value.epoch) && text(value.mediaId, 16_384) && natural(value.instance) &&
     httpUrl(value.pageUrl) && natural(value.frameId) && text(value.documentId, 1024) && httpUrl(value.sourceUrl) &&
     httpUrl(value.videoUrl) && optional(value.audioUrl, httpUrl) && optional(value.requestedVariantId, value => text(value, 128)) && optional(value.width, dimension) &&
@@ -55,29 +56,34 @@ export function selectDownload(snapshot: Snapshot, request: DownloadStartRequest
   const frameId = item.frameIds.find(frame => natural(frame) && text(tab.documents[frame], 1024) && item.documentIds.includes(tab.documents[frame]));
   if (frameId === undefined) throw new Error('Stale download document');
   const directExt = directOutput(item);
+  const isDash = !directExt && item.type === 'dash';
+  const isHls = !directExt && item.type === 'hls';
   if (!httpUrl(item.url) || !httpUrl(tab.url) || !directExt &&
-      (item.type !== 'hls' || audioOnly(item) || item.status !== 'confirmed' || item.protected !== false || item.live === true))
+      (!isHls && !isDash || audioOnly(item) || item.status !== 'confirmed' || item.protected !== false || item.live === true))
     throw new Error('Source is not eligible for download');
   let variant: Variant | undefined;
   if (request.variantId !== undefined) {
     variant = item.variants.find(v => v.id === request.variantId);
-    if (!variant || variant.kind !== 'video' || !httpUrl(variant.url)) throw new Error('Invalid download rendition');
+    if (!variant || variant.kind !== 'video' || (!isDash && !httpUrl(variant.url)) || (variant.url !== undefined && !httpUrl(variant.url)))
+      throw new Error('Invalid download rendition');
   } else {
-    variant = item.variants.filter(v => v.kind === 'video' && httpUrl(v.url))
+    variant = item.variants.filter(v => v.kind === 'video' && (isDash ? (v.url === undefined || httpUrl(v.url)) : httpUrl(v.url)))
       .sort((a, b) => (b.height ?? 0) - (a.height ?? 0) || (b.bandwidth ?? 0) - (a.bandwidth ?? 0))[0];
-    if (item.variants.length && !variant) throw new Error('Missing video rendition');
+    if ((item.variants.length || isDash) && !variant) throw new Error('Missing video rendition');
   }
-  const group = variant?.audioGroup ?? variant?.group;
+  const group = isHls ? (variant?.audioGroup ?? variant?.group) : undefined;
   const audio = group ? item.variants.find(v => v.kind === 'audio' && v.group === group && httpUrl(v.url)) : undefined;
   const output: DownloadOutput = directExt ?? 'mp4';
   const fallbackName = directExt && directExt !== 'mp4' && directExt !== 'webm' ? 'audio' : 'video';
+  const requestedVariantId = request.variantId ?? (isDash ? variant?.id : undefined);
   const selection: DownloadSelection = {
     tabId: tab.id, epoch: tab.epoch, mediaId: item.id, instance: request.instance,
     pageUrl: tab.url, frameId, documentId: tab.documents[frameId], sourceUrl: item.url,
     videoUrl: variant?.url ?? item.url, filename: safeFilename(request.filename ?? item.title?.slice(0, 255) ?? fallbackName, output), output,
+    ...(isDash ? { protocol: 'dash' as const } : {}),
     ...(directExt ? { direct: { bytes: item.bytes,
       ...(item.duration && item.duration > 0 && Number.isFinite(item.duration) ? { duration: item.duration } : {}) } } : {}),
-    ...(request.variantId !== undefined ? { requestedVariantId: request.variantId } : {}),
+    ...(requestedVariantId !== undefined ? { requestedVariantId } : {}),
     ...(audio?.url ? { audioUrl: audio.url } : {}),
     ...(variant?.width !== undefined ? { width: variant.width } : {}),
     ...(variant?.height !== undefined ? { height: variant.height } : {}),

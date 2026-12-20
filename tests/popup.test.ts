@@ -824,3 +824,75 @@ test('renders download controls for direct WebM video and direct audio with nati
   assert.match(target.querySelector('.job-details')!.textContent!, /Direct MP3/);
   assert.match(target.querySelector('.job-details')!.textContent!, /MP3 written: 5,000 bytes/);
 });
+
+test('offers clear VOD DASH quality/download controls without per-variant URLs while disabling live and protected DASH', async () => {
+  const clearDash = item('https://cdn.test/vod.mpd', {
+    type: 'dash', protected: false, live: false, instance: 3, duration: 90,
+    variants: [
+      { id: 'dash:0', representationId: 'v720', kind: 'video', width: 1280, height: 720, bandwidth: 1_500_000 },
+      { id: 'dash:1', representationId: 'v1080', kind: 'video', width: 1920, height: 1080, bandwidth: 3_000_000 },
+      { id: 'dash:2', representationId: 'a0', kind: 'audio', bandwidth: 128_000 },
+    ],
+  });
+  const liveDash = item('https://cdn.test/live.mpd', {
+    type: 'dash', protected: false, live: true,
+    variants: [{ id: 'dash:0', kind: 'video', height: 720 }],
+  });
+  const drmDash = item('https://cdn.test/drm.mpd', {
+    type: 'dash', protected: true, live: false,
+    variants: [{ id: 'dash:0', kind: 'video', height: 720 }],
+  });
+  const { document, target } = render([clearDash, liveDash, drmDash]);
+  const tab: TabState = {
+    id: 7, epoch: 2, url: 'https://page.test/watch', title: 'Dash Film',
+    documents: { 0: 'doc-a' },
+    media: { [clearDash.id]: clearDash, [liveDash.id]: liveDash, [drmDash.id]: drmDash },
+    updatedAt: 2, dropped: 0, errors: [],
+  };
+  const requests: DownloadStartRequest[] = [];
+  let jobs: DownloadJob[] = [];
+  const makeOptions = (current: DownloadJob[]) => ({
+    jobs: current,
+    start: async (req: DownloadStartRequest) => {
+      requests.push(req);
+      const created: DownloadJob = {
+        version: 1, id: 'job-dash-1', requestId: req.requestId, phase: 'resolving', createdAt: 10, updatedAt: 10,
+        selection: {
+          tabId: 7, epoch: 2, mediaId: req.mediaId, instance: 3, pageUrl: tab.url, frameId: 0, documentId: 'doc-a',
+          sourceUrl: clearDash.url, videoUrl: clearDash.url, protocol: 'dash',
+          requestedVariantId: req.variantId, height: 720, filename: req.filename ?? 'Dash Film.mp4', output: 'mp4',
+        },
+        progress: { phase: 'processing', inputBytes: 0, outputBytes: 0 },
+      };
+      jobs = [created];
+      return { ok: true as const, job: created };
+    },
+  });
+
+  renderSnapshot(target, { tab, revision: 1 }, () => {}, makeOptions([]));
+
+  const clearCard = target.querySelector<HTMLElement>(`.primary-media article[data-source-key="${clearDash.id}"]`)!;
+  const quality = clearCard.querySelector<HTMLSelectElement>('select')!;
+  assert.ok(quality, 'clear VOD DASH needs a quality selector');
+  assert.deepEqual([...quality.options].map(o => o.textContent), ['1080p', '720p']);
+  assert.equal(clearCard.querySelector('.output')?.textContent, 'Output: MP4 · Original video and audio');
+  nativeSelect(quality).value = 'dash:0';
+  quality.dispatchEvent(new document.defaultView!.Event('change'));
+  clearCard.querySelector<HTMLButtonElement>('.download-start')!.click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.variantId, 'dash:0');
+  assert.equal(requests[0]!.mediaId, clearDash.id);
+
+  const liveCard = target.querySelector<HTMLElement>(`.primary-media article[data-source-key="${liveDash.id}"]`)!;
+  assert.equal(liveCard.querySelector('.download-start'), null);
+  assert.match(liveCard.querySelector('.download-unavailable')!.textContent!, /Live DASH/);
+
+  const drmCard = target.querySelector<HTMLElement>(`.primary-media article[data-source-key="${drmDash.id}"]`)!;
+  assert.equal(drmCard.querySelector('.download-start'), null);
+  assert.match(drmCard.querySelector('.download-unavailable')!.textContent!, /Protected media/);
+
+  renderDownloads(target, tab, makeOptions(jobs));
+  assert.equal(target.querySelector('.job-phase')?.textContent, 'Resolving DASH');
+  assert.match(target.querySelector('.job-details')!.textContent!, /DASH to MP4/);
+});

@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import test, { before } from 'node:test';
-import { writeFileSync, statSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, writeFileSync, statSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fixtureFetch, fixturePlan, fixtures, MemoryOutput, mixedFixturePlan, scratch } from './download-fixtures.ts';
 import { EncodedPacketSink } from 'mediabunny';
+import { processingFailureCode } from '../src/downloads/errors.ts';
 import { prepareSegmentValidation } from '../src/downloads/remux-validation.ts';
 import { remuxToMp4 } from '../src/downloads/remux.ts';
 import { RemuxSourceAdapter } from '../src/downloads/remux-source.ts';
-import type { RemuxProgress, ResourceFetch } from '../src/downloads/model.ts';
+import type { DownloadPlan, RemuxProgress, ResourceFetch } from '../src/downloads/model.ts';
 
 before(fixtures);
 for (const [name, external] of [['mux720', false], ['ts720', false], ['video1080', true]] as const) {
@@ -476,4 +477,95 @@ test('abort during a gated later probe rejects without recursive waits and settl
     controller.abort(); await rejected;
   } finally { controller.abort(); source.dispose(); await source.settled(); }
   assert.equal(source.metrics.active, 0); assert.equal(source.metrics.inFlightBytes, 0); assert.equal(source.metrics.cachedBytes, 0);
+});
+
+function buildCodecHlsFixture(name: string, videoArgs: string[], audioArgs: string[]): DownloadPlan {
+  const relDir = `codecs/${name}`;
+  const directory = resolve(scratch, relDir);
+  mkdirSync(directory, { recursive: true });
+  execFileSync('ffmpeg', [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10:duration=1.2',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1.2',
+    ...videoArgs,
+    ...audioArgs,
+    '-f', 'hls', '-hls_time', '0.4', '-hls_playlist_type', 'vod', '-hls_segment_type', 'fmp4',
+    '-hls_segment_filename', resolve(directory, 'part%d.m4s'),
+    resolve(directory, 'list.m3u8'),
+  ], { cwd: directory, stdio: 'pipe' });
+  const base = `https://fixture.test/${relDir}/`;
+  const text = readFileSync(resolve(directory, 'list.m3u8'), 'utf8')
+    .replace('#EXT-X-TARGETDURATION:0', '#EXT-X-TARGETDURATION:1')
+    .replace(/URI="([^"]+)"/g, (_, uri) => `URI="${base}${uri}"`)
+    .replace(/^(?!#)(\S+)$/gm, (_, uri) => `${base}${uri}`);
+  const url = `${base}list.m3u8`;
+  return {
+    selection: {
+      tabId: 1, epoch: 1, mediaId: 'codec-source', instance: 1, pageUrl: 'https://page.test/',
+      frameId: 0, documentId: 'doc', sourceUrl: `${base}master.m3u8`, videoUrl: url,
+      width: 320, height: 240, filename: `${name}.mp4`, output: 'mp4',
+    },
+    duration: 1.2,
+    manifests: [{ url, text }],
+    resources: readdirSync(directory).filter(file => !file.endsWith('.m3u8')).map(file => ({ url: `${base}${file}` })),
+  };
+}
+
+for (const spec of [
+  {
+    name: 'hevc-aac',
+    videoArgs: ['-c:v', 'libx265', '-x265-params', 'log-level=error:no-open-gop=1:keyint=4:min-keyint=4:scenecut=0', '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'],
+    audioArgs: ['-c:a', 'aac', '-b:a', '64k', '-ac', '1'],
+    expectedResult: { video: 'hevc', audio: 'aac' },
+    expectedProbe: ['hevc', 'aac'],
+  },
+  {
+    name: 'av1-opus',
+    videoArgs: ['-c:v', 'libsvtav1', '-preset', '12', '-pix_fmt', 'yuv420p', '-g', '4'],
+    audioArgs: ['-c:a', 'libopus', '-b:a', '64k', '-ac', '1'],
+    expectedResult: { video: 'av1', audio: 'opus' },
+    expectedProbe: ['av1', 'opus'],
+  },
+  {
+    name: 'h264-mp3',
+    videoArgs: ['-c:v', 'libx264', '-threads', '1', '-preset', 'fast', '-pix_fmt', 'yuv420p', '-g', '4'],
+    audioArgs: ['-c:a', 'libmp3lame', '-b:a', '64k', '-ac', '1'],
+    expectedResult: { video: 'avc', audio: 'mp3' },
+    expectedProbe: ['h264', 'mp3'],
+  },
+]) {
+  test(`remuxes broader MP4-compatible fMP4 HLS codecs (${spec.name}) with independent decode`, async () => {
+    const plan = buildCodecHlsFixture(spec.name, spec.videoArgs, spec.audioArgs);
+    const output = new MemoryOutput();
+    const result = await remuxToMp4(plan, { fetcher: fixtureFetch, output, signal: new AbortController().signal });
+    assert.equal(result.video.codec, spec.expectedResult.video);
+    assert.equal(result.audio.codec, spec.expectedResult.audio);
+    assert.equal(result.video.width, 320);
+    assert.equal(result.video.height, 240);
+    assert.ok(output.closed && output.flushed);
+    const path = resolve(scratch, `${spec.name}-output.mp4`);
+    writeFileSync(path, output.bytes);
+    const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], { encoding: 'utf8' }));
+    assert.deepEqual(probe.streams.map((s: { codec_name: string }) => s.codec_name), spec.expectedProbe);
+    assert.ok(Number(probe.format.duration) >= 1.1);
+    execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'], { stdio: 'pipe' });
+  });
+}
+
+test('rejects unsupported audio codec (PCM in fMP4) with download-codec-unsupported', async () => {
+  const plan = buildCodecHlsFixture(
+    'h264-pcm-unsupported',
+    ['-c:v', 'libx264', '-threads', '1', '-preset', 'fast', '-pix_fmt', 'yuv420p', '-g', '4'],
+    ['-c:a', 'pcm_s16le', '-ac', '1'],
+  );
+  const output = new MemoryOutput();
+  await assert.rejects(
+    remuxToMp4(plan, { fetcher: fixtureFetch, output, signal: new AbortController().signal }),
+    error => {
+      assert.equal(processingFailureCode(error), 'download-codec-unsupported');
+      return true;
+    },
+  );
+  assert.ok(output.closed);
+  assert.equal(output.flushed, false);
 });
