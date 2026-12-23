@@ -214,9 +214,20 @@ main > details > summary {
 .empty h2 { font-size: 20px; }
 .empty p { max-width: 290px; margin: 8px auto 0; color: var(--muted); }
 .audio-media { padding-top: 14px; border-top: 1px solid var(--line); }
+.download-job > .job-progress { margin-top: 2px; font-size: 11.5px; font-variant-numeric: tabular-nums; }
 progress { display: block; width: 100%; height: 5px; margin: 7px 0 4px; border: 0; border-radius: 8px; overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--surface); }
 progress::-webkit-progress-value { background: var(--accent); }
+progress:indeterminate { background: var(--surface); }
+progress:indeterminate::-webkit-progress-bar {
+  background: linear-gradient(90deg, var(--surface) 25%, var(--accent) 50%, var(--surface) 75%);
+  background-size: 200% 100%;
+  animation: progress-indeterminate 1.4s ease-in-out infinite;
+}
+@keyframes progress-indeterminate {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
 .loading-state { padding: 24px 0; color: var(--muted); }
 @media (max-width: 380px) {
   :root { --gutter: 16px; }

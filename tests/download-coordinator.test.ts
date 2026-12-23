@@ -347,3 +347,50 @@ test('clearHistory removes settled terminal downloads while preserving active an
  assert.deepEqual(result.jobs.map(j=>j.id),['active','queued','cleanup','uncertain']);
  assert.deepEqual((await f.store.read()).jobs.map(j=>j.id),['active','queued','cleanup','uncertain']);
 });
+
+test('show opens a completed download in its folder and reports missing, unavailable or failed cases', async () => {
+ const shown: number[] = [];
+ let behavior: 'ok' | 'missing' | 'throw' = 'ok';
+ const completed = historyJob('done', 'complete');
+ completed.browserDownloadId = 42;
+ const noBrowserId = historyJob('done-no-id', 'complete');
+ const running = historyJob('running', 'processing');
+ running.browserDownloadId = 7;
+ const f = fixture({ version: 1, jobs: [completed, noBrowserId, running] });
+ (f.deps.browser as { show?: (id: number) => Promise<boolean> }).show = async id => {
+  shown.push(id);
+  if (behavior === 'throw') throw Error('chrome show failed');
+  return behavior === 'ok';
+ };
+
+ const ok = await f.coordinator.show('done');
+ assert.deepEqual(ok, { ok: true });
+ assert.deepEqual(shown, [42]);
+
+ behavior = 'missing';
+ const unavailable = await f.coordinator.show('done');
+ assert.equal(unavailable.ok, false);
+ if (unavailable.ok) throw Error('expected unavailable');
+ assert.equal(unavailable.error.code, 'download-file-unavailable');
+
+ behavior = 'throw';
+ const failed = await f.coordinator.show('done');
+ assert.equal(failed.ok, false);
+ if (failed.ok) throw Error('expected failed');
+ assert.equal(failed.error.code, 'download-show-failed');
+
+ const noId = await f.coordinator.show('done-no-id');
+ assert.equal(noId.ok, false);
+ if (noId.ok) throw Error('expected unavailable for missing browserDownloadId');
+ assert.equal(noId.error.code, 'download-show-unavailable');
+
+ const notComplete = await f.coordinator.show('running');
+ assert.equal(notComplete.ok, false);
+ if (notComplete.ok) throw Error('expected unavailable for non-complete job');
+ assert.equal(notComplete.error.code, 'download-show-unavailable');
+
+ const unknown = await f.coordinator.show('does-not-exist');
+ assert.equal(unknown.ok, false);
+ if (unknown.ok) throw Error('expected missing job');
+ assert.equal(unknown.error.code, 'download-job-missing');
+});

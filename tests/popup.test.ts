@@ -3,6 +3,7 @@ import test from 'node:test';
 import { parseHTML } from 'linkedom';
 import type { MediaItem, TabState } from '../src/core/model.ts';
 import type { DownloadJob, DownloadStartRequest } from '../src/downloads/model.ts';
+import { formatBitrate, formatBytePair, formatBytes, formatDuration } from '../src/popup/format.ts';
 import { renderSnapshot } from '../src/popup/view.ts';
 
 function item(url: string, more: Partial<MediaItem> = {}): MediaItem {
@@ -245,7 +246,7 @@ test('keeps raw job telemetry in collapsed details while preserving visible sour
   assert.ok(details);
   assert.equal(!!details.open, false);
   assert.match(details.textContent!, /Tab 7/);
-  assert.match(details.textContent!, /512 bytes.*768 bytes.*Total size unknown/);
+  assert.match(details.textContent!, /512 B.*768 B.*Total size unknown/);
 });
 
 test('keeps technical failure details open only for their own download after a refresh', () => {
@@ -277,8 +278,8 @@ test('keeps all jobs separate from a navigated source and renders honest phases 
     renderSnapshot(target, { tab, revision: 1 }, () => {}, { jobs: [record], start: async () => { throw Error('unused'); } });
     const history = target.querySelector('.download-jobs'); assert.ok(history);
     assert.match(history.textContent!, /Earlier \/ other source/);
-    assert.match(history.textContent!, phase === 'complete' ? /512 bytes.*768 bytes.*Saved size: 768 bytes/ : /512 bytes.*768 bytes.*Total size unknown/);
-    assert.doesNotMatch(history.textContent!, /216 bytes/);
+    assert.match(history.textContent!, phase === 'complete' ? /512 B.*768 B.*Saved size: 768 B/ : /512 B.*768 B.*Total size unknown/);
+    assert.doesNotMatch(history.textContent!, /216 B/);
     assert.equal(history.querySelector('.job-phase')?.textContent, label);
     assert.equal(document.querySelector('script'), null);
     assert.equal(target.querySelector('.media .download-job'), null);
@@ -540,7 +541,7 @@ test('download details correlate the stage, HTTP response, estimate and job with
   const details = target.querySelector('.job-details')!.textContent!;
   assert.match(details,/Job job-a/);
   assert.match(details,/Media retrieval · HTTP 403/);
-  assert.match(details,/Estimated media size: 999 bytes/);
+  assert.match(details,/Estimated media size: 999 B/);
   assert.doesNotMatch(details,/Total size unknown/);
   assert.doesNotMatch(target.querySelector('.diagnostics')!.textContent!,/No recorded errors/);
   assert.match(target.querySelector('.diagnostics')!.textContent!,/1 failed download/);
@@ -621,4 +622,280 @@ test('Clear button in downloads dropdown clears finished history and resets clea
   const startBtn = target.querySelector<HTMLButtonElement>('.download-start')!;
   assert.equal(startBtn.disabled, false);
   assert.equal(startBtn.textContent, 'Download');
+});
+
+test('formats bytes, byte pairs, bitrates and durations into compact human-readable units', () => {
+  assert.equal(formatBytes(-5), '0 B');
+  assert.equal(formatBytes(Number.NaN), '0 B');
+  assert.equal(formatBytes(512), '512 B');
+  assert.equal(formatBytes(1_536), '1.5 KB');
+  assert.equal(formatBytes(52_428_800), '50.0 MB');
+  assert.equal(formatBytes(2 * 1024 ** 3), '2.00 GB');
+
+  assert.equal(formatBytePair(18.4 * 1024 ** 2, 44 * 1024 ** 2), '18.4 / 44.0 MB');
+  assert.equal(formatBytePair(2048, 4096), '2.0 / 4.0 KB');
+  assert.equal(formatBytePair(1.5 * 1024 ** 3, 2 * 1024 ** 3), '1.50 / 2.00 GB');
+  assert.equal(formatBytePair(512 * 1024, 2 * 1024 ** 2), '512.0 KB / 2.0 MB');
+  assert.equal(formatBytePair(512, 999), '512 B / 999 B');
+
+  assert.equal(formatBitrate(0), '0 bps');
+  assert.equal(formatBitrate(800), '800 bps');
+  assert.equal(formatBitrate(128_000), '128 kbps');
+  assert.equal(formatBitrate(2_500_000), '2.5 Mbps');
+  assert.equal(formatBitrate(1_250_000_000), '1.25 Gbps');
+
+  assert.equal(formatDuration(65), '1:05');
+  assert.equal(formatDuration(3661), '1:01:01');
+  assert.equal(formatDuration(-1), undefined);
+});
+
+test('renders determinate byte progress for direct MP4 downloads outside job details', () => {
+  const { target } = render([]);
+  const total = 44 * 1024 ** 2;
+  const done = Math.round(total * 0.42);
+  const directJob: DownloadJob = {
+    ...job('processing'),
+    selection: { ...job().selection, sourceUrl: 'https://cdn.test/movie.mp4', videoUrl: 'https://cdn.test/movie.mp4', direct: { bytes: total } },
+    progress: { phase: 'processing', inputBytes: done, outputBytes: done, estimatedMediaBytes: total },
+  };
+  renderSnapshot(target, { revision: 1 }, () => {}, { jobs: [directJob], start: async () => { throw Error('unused'); } });
+  const article = target.querySelector('.download-job')!;
+  const progress = article.querySelector<HTMLProgressElement>('progress')!;
+  assert.ok(progress, 'direct MP4 with known size needs a progress bar');
+  assert.equal(progress.max, total);
+  assert.equal(progress.value, done);
+  assert.equal(progress.getAttribute('aria-label'), 'Media bytes copied');
+  const label = article.querySelector('.job-progress')!;
+  assert.ok(label && !label.closest('.job-details'), 'compact progress label must be visible outside job details');
+  assert.match(label.textContent!, /^42% · 18\.5 \/ 44\.0 MB$/);
+});
+
+test('renders indeterminate progress for active downloads with unknown total size and time', () => {
+  const { target } = render([]);
+  const unknownJob: DownloadJob = {
+    ...job('processing'),
+    selection: { ...job().selection, sourceUrl: 'https://cdn.test/stream.mp4', videoUrl: 'https://cdn.test/stream.mp4', direct: {} },
+    progress: { phase: 'processing', inputBytes: 5 * 1024 ** 2, outputBytes: 5 * 1024 ** 2 },
+  };
+  renderSnapshot(target, { revision: 1 }, () => {}, { jobs: [unknownJob], start: async () => { throw Error('unused'); } });
+  const article = target.querySelector('.download-job')!;
+  const progress = article.querySelector<HTMLProgressElement>('progress')!;
+  assert.ok(progress, 'active download without total size needs an indeterminate progress bar');
+  assert.equal(progress.hasAttribute('value'), false);
+  assert.equal(progress.getAttribute('aria-label'), 'Download progress');
+  const label = article.querySelector('.job-progress')!;
+  assert.ok(label && !label.closest('.job-details'));
+  assert.equal(label.textContent, '5.0 MB downloaded');
+});
+
+test('renders compact duration progress label for HLS downloads outside job details', () => {
+  const { target } = render([]);
+  const hlsJob = job('processing');
+  hlsJob.progress = { phase: 'processing', inputBytes: 1024, outputBytes: 1024, seconds: 30, duration: 120 };
+  renderSnapshot(target, { revision: 1 }, () => {}, { jobs: [hlsJob], start: async () => { throw Error('unused'); } });
+  const article = target.querySelector('.download-job')!;
+  const progress = article.querySelector<HTMLProgressElement>('progress')!;
+  assert.equal(progress.max, 120);
+  assert.equal(progress.value, 30);
+  const label = article.querySelector('.job-progress')!;
+  assert.ok(label && !label.closest('.job-details'));
+  assert.equal(label.textContent, '25% · 0:30 / 2:00');
+});
+
+test('displays readable MB and Mbps units in source details and quality selector', () => {
+  const direct = item('https://cdn.test/clip.mp4', { type: 'direct', bytes: 52_428_800, mime: 'video/mp4' });
+  const hls = item('https://cdn.test/master.m3u8', {
+    protected: false,
+    variants: [
+      { id: 'v1', kind: 'video', bandwidth: 2_500_000, url: 'https://cdn.test/high.m3u8' },
+      { id: 'v2', kind: 'video', bandwidth: 850_000, url: 'https://cdn.test/low.m3u8' },
+    ],
+  });
+  const { target } = render([direct, hls]);
+  const tab: TabState = {
+    id: 7, epoch: 1, url: 'https://page.test/', title: 'Demo', documents: { 0: 'doc-a' },
+    media: { [direct.id]: direct, [hls.id]: hls }, updatedAt: 2, dropped: 0, errors: [],
+  };
+  renderSnapshot(target, { tab, revision: 2 }, () => {}, { jobs: [], start: async () => { throw Error('unused'); } });
+  const directDetails = target.querySelector(`[data-source-key="${direct.id}"] .source-details`)!.textContent!;
+  assert.match(directDetails, /50\.0 MB/);
+  assert.match(directDetails, /Observed response bytes: 50\.0 MB/);
+  const hlsCard = target.querySelector(`[data-source-key="${hls.id}"]`)!;
+  const options = [...hlsCard.querySelectorAll('select option')].map(o => o.textContent);
+  assert.deepEqual(options, ['2.5 Mbps', '850 kbps']);
+  assert.match(hlsCard.querySelector('.source-details')!.textContent!, /2\.5 Mbps/);
+});
+
+test('Show in folder button renders only on completed downloads with a browserDownloadId, stays reusable, and shows inline errors', async () => {
+  const { target } = render([]);
+  const completed: DownloadJob = { ...job('complete'), id: 'job-done', browserDownloadId: 99 };
+  const withoutId: DownloadJob = { ...job('complete'), id: 'job-no-id' };
+  const activeJob: DownloadJob = { ...job('processing'), id: 'job-active', browserDownloadId: 100 };
+  const shown: string[] = [];
+  let mode: 'ok' | 'error' | 'reject' = 'ok';
+  const options = {
+    jobs: [completed, withoutId, activeJob],
+    start: async () => { throw Error('unused'); },
+    show: async (jobId: string) => {
+      shown.push(jobId);
+      if (mode === 'reject') throw Error('IPC failed');
+      if (mode === 'error') return { ok: false as const, error: { code: 'download-file-unavailable', message: 'The saved file is no longer available in Chrome downloads.' } };
+      return { ok: true as const };
+    },
+  };
+  renderSnapshot(target, { revision: 1 }, () => {}, options);
+
+  assert.equal(target.querySelector('[data-job-id="job-no-id"] .download-show'), null);
+  assert.equal(target.querySelector('[data-job-id="job-active"] .download-show'), null);
+
+  const button = () => target.querySelector<HTMLButtonElement>('[data-job-id="job-done"] .download-show')!;
+  assert.ok(button());
+  assert.equal(button().textContent, 'Show in folder');
+  assert.equal(button().disabled, false);
+
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(shown, ['job-done']);
+  assert.equal(button().disabled, false, 'Show in folder remains clickable after succeeding');
+  assert.equal(button().textContent, 'Show in folder');
+
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(shown, ['job-done', 'job-done']);
+
+  mode = 'error';
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(target.querySelector('[data-job-id="job-done"] .error')!.textContent!, /download-file-unavailable: The saved file is no longer available/);
+  assert.equal(button().disabled, false);
+
+  mode = 'reject';
+  button().click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.match(target.querySelector('[data-job-id="job-done"] .error')!.textContent!, /Could not open the downloaded file in its folder\./);
+  assert.equal(button().disabled, false);
+});
+
+test('starting a download auto-expands Downloads for both first and subsequent jobs without overriding manual collapse', async () => {
+  const { source, tab, record } = repeatSource();
+  // Case 1: 0 -> 1 job
+  {
+    const { target } = render([source]);
+    const options = {
+      jobs: [] as DownloadJob[],
+      start: async (req: DownloadStartRequest) => {
+        const queued = record(req.requestId, 'queued');
+        options.jobs = [queued];
+        return { ok: true as const, job: queued };
+      },
+    };
+    const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+    refresh();
+    assert.equal(target.querySelector('.download-jobs'), null);
+    target.querySelector<HTMLButtonElement>('.download-start')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const drawer = target.querySelector<HTMLDetailsElement>('.download-jobs')!;
+    assert.ok(drawer);
+    assert.equal(drawer.hasAttribute('open'), true);
+    assert.equal(drawer.open, true);
+    // User manually collapses Downloads; subsequent refreshes must keep it closed.
+    drawer.open = false;
+    drawer.removeAttribute('open');
+    refresh();
+    const afterCollapse = target.querySelector<HTMLDetailsElement>('.download-jobs')!;
+    assert.equal(afterCollapse.hasAttribute('open'), false);
+    assert.equal(!!afterCollapse.open, false);
+  }
+
+  // Case 2: jobs already exist and drawer is collapsed
+  {
+    const { target } = render([source]);
+    const earlier = job('complete');
+    const options = {
+      jobs: [earlier] as DownloadJob[],
+      start: async (req: DownloadStartRequest) => {
+        const queued = record(req.requestId, 'queued');
+        options.jobs = [earlier, queued];
+        return { ok: true as const, job: queued };
+      },
+    };
+    const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+    refresh();
+    assert.equal(target.querySelector('.download-jobs')!.hasAttribute('open'), false);
+    target.querySelector<HTMLButtonElement>('.download-start')!.click();
+    // Expanded immediately on the click redraw while pending.
+    assert.equal(target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, true);
+    assert.equal(target.querySelector('.download-jobs')!.hasAttribute('open'), true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const drawer = target.querySelector<HTMLDetailsElement>('.download-jobs')!;
+    assert.equal(drawer.open, true);
+    drawer.open = false;
+    drawer.removeAttribute('open');
+    refresh();
+    assert.equal(!!target.querySelector<HTMLDetailsElement>('.download-jobs')!.open, false);
+  }
+
+  // Case 3: failed start when jobs was empty does not leave a stale pending expand flag
+  {
+    const { target } = render([source]);
+    const options = {
+      jobs: [] as DownloadJob[],
+      start: async () => ({ ok: false as const, error: { code: 'rejected', message: 'Failed to start' } }),
+    };
+    const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+    refresh();
+    target.querySelector<HTMLButtonElement>('.download-start')!.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    options.jobs = [job('complete')];
+    refresh();
+    assert.equal(target.querySelector('.download-jobs')!.hasAttribute('open'), false);
+  }
+});
+
+test('pressing Enter in the Rename input closes Rename and starts download only when enabled', async () => {
+  const { source, tab, record } = repeatSource();
+  const { document, target } = render([source]);
+  const requests: DownloadStartRequest[] = [];
+  const options = {
+    jobs: [] as DownloadJob[],
+    start: async (req: DownloadStartRequest) => {
+      requests.push(req);
+      const queued = record(req.requestId, 'queued');
+      options.jobs = [queued];
+      return { ok: true as const, job: queued };
+    },
+  };
+  const refresh = () => renderSnapshot(target, { tab, revision: 1 }, () => {}, options);
+  refresh();
+
+  // Disabled button (whitespace-only filename): Enter closes Rename without starting.
+  const renameBefore = target.querySelector<HTMLDetailsElement>('.rename')!;
+  renameBefore.open = true;
+  renameBefore.setAttribute('open', '');
+  const inputBefore = target.querySelector<HTMLInputElement>('.rename input')!;
+  inputBefore.value = '   ';
+  inputBefore.dispatchEvent(new document.defaultView!.Event('input'));
+  assert.equal(target.querySelector<HTMLButtonElement>('.download-start')!.disabled, true);
+  const disabledEnter = Object.assign(new document.defaultView!.Event('keydown', { cancelable: true }), { key: 'Enter' });
+  inputBefore.dispatchEvent(disabledEnter);
+  assert.equal(disabledEnter.defaultPrevented, true);
+  assert.equal(target.querySelector('.rename')!.hasAttribute('open'), false);
+  assert.equal(requests.length, 0);
+
+  // Enabled button: Enter closes Rename and starts the download with the edited filename.
+  const renameEnabled = target.querySelector<HTMLDetailsElement>('.rename')!;
+  renameEnabled.open = true;
+  renameEnabled.setAttribute('open', '');
+  const inputEnabled = target.querySelector<HTMLInputElement>('.rename input')!;
+  inputEnabled.value = 'Custom Name.mp4';
+  inputEnabled.dispatchEvent(new document.defaultView!.Event('input'));
+  assert.equal(target.querySelector<HTMLButtonElement>('.download-start')!.disabled, false);
+  const enabledEnter = Object.assign(new document.defaultView!.Event('keydown', { cancelable: true }), { key: 'Enter' });
+  inputEnabled.dispatchEvent(enabledEnter);
+  assert.equal(enabledEnter.defaultPrevented, true);
+  assert.equal(target.querySelector('.rename')!.hasAttribute('open'), false);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.filename, 'Custom Name.mp4');
+  assert.equal(target.querySelector('.rename')!.hasAttribute('open'), false);
 });

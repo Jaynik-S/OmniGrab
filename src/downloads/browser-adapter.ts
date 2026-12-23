@@ -71,6 +71,15 @@ export function createBrowserDownloadAdapter(readDetection: () => Promise<Snapsh
     return items.filter(item=>item.url===job.saveIntent!.objectUrl&&item.byExtensionId===chrome.runtime.id).map(item=>({id:item.id,url:item.url,state:item.state}));
    },
    async cancel(id:number){await chrome.downloads.cancel(id);},
+   async show(id:number):Promise<boolean> {
+    try {
+     const items=await chrome.downloads.search({id});
+     const item=items.find(entry=>entry.id===id&&entry.byExtensionId===chrome.runtime.id&&entry.exists!==false);
+     if(!item)return false;
+     chrome.downloads.show(id);
+     return true;
+    }catch{return false;}
+   },
   },
  };
 }

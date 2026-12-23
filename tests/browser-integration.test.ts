@@ -27,15 +27,22 @@ async function background(downloadState?: DownloadState) {
   };
   const network = { onBeforeRequest: event(), onBeforeRedirect: event(), onResponseStarted: event(), onErrorOccurred: event(), onCompleted: event() };
   const onMessage = event();
+  const onActivated = event();
   const onRemoved = event();
+  const action = {
+    setBadgeText: async () => {},
+    setBadgeBackgroundColor: async () => {},
+    setBadgeTextColor: async () => {},
+  };
   const chromeMock = {
+    action,
     storage: { session: { get: async () => ({ detectionState: saved }), set: async (value: { detectionState: Snapshot }) => save(value.detectionState) },
       local: { get: async () => ({downloadState}), set: async (value: {downloadState: DownloadState}) => {downloadState=structuredClone(value.downloadState);} } },
     downloads: { onChanged: event() },
     offscreen: { Reason: { WORKERS: 'WORKERS', BLOBS: 'BLOBS' }, createDocument: async () => {} },
     webNavigation: navigation,
     webRequest: network,
-    tabs: { onRemoved, query: async () => [{ id: 1 }], sendMessage: async () => undefined },
+    tabs: { onActivated, onRemoved, query: async () => [{ id: 1 }], sendMessage: async () => undefined },
     runtime: { id: 'fixture', onMessage, getURL: (path: string) => `chrome-extension://fixture/${path}`,
       ContextType: { OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT' }, getContexts: async () => [], sendMessage: async () => ({ ok: true }) },
   };

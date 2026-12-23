@@ -1,8 +1,9 @@
 import type { MediaItem, TabState } from '../core/model.ts';
 import { directMp4 } from '../core/classify.ts';
 import type { DownloadFailureStage, DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
-import type { ClearHistoryOutcome, JobOutcome } from '../downloads/coordinator.ts';
+import type { ClearHistoryOutcome, JobOutcome, ShowOutcome } from '../downloads/coordinator.ts';
 import { httpUrl, safeFilename, text } from '../downloads/validation.ts';
+import { formatBitrate, formatBytePair, formatBytes, formatDuration } from './format.ts';
 
 const stages: Record<DownloadFailureStage, string> = {
   selection: 'Source selection', startup: 'Startup', playlist: 'Playlist resolution',
@@ -16,6 +17,7 @@ export interface DownloadViewOptions {
   cancel?(jobId: string): Promise<JobOutcome>;
   retry?(jobId: string, requestId: string): Promise<JobOutcome>;
   clearHistory?(): Promise<ClearHistoryOutcome>;
+  show?(jobId: string): Promise<ShowOutcome>;
   /** Small, bounded intent metadata survives a popup closing during a lost RPC response. */
   intentStorage?: Pick<Storage, 'getItem' | 'setItem'>;
 }
@@ -23,7 +25,7 @@ interface FormState { filename: string; variantId?: string; }
 interface Intent { key: string; id: string; jobId?: string; }
 interface ViewState {
   forms: Map<string, FormState>; intents: Intent[]; pending: Set<string>;
-  accepted: Set<string>; errors: Map<string, string>; redraw(): void;
+  accepted: Set<string>; errors: Map<string, string>; openDownloads: boolean; redraw(): void;
 }
 const states = new WeakMap<HTMLElement, ViewState>();
 const intentKey = 'popupDownloadIntents-v1';
@@ -63,7 +65,7 @@ function getState(target: HTMLElement, options: DownloadViewOptions, redraw: () 
       const stored: unknown = JSON.parse(options.intentStorage?.getItem(intentKey) ?? '[]');
       if (Array.isArray(stored)) intents = stored.filter((v): v is Intent => v && typeof v.key === 'string' && v.key.length <= 40_000 && typeof v.id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(v.id) && (v.jobId === undefined || text(v.jobId, 128))).slice(-50);
     } catch { /* Unavailable browser UI storage falls back to the current popup lifetime. */ }
-    state = { forms: new Map(), intents, pending: new Set(), accepted: new Set(), errors: new Map(), redraw };
+    state = { forms: new Map(), intents, pending: new Set(), accepted: new Set(), errors: new Map(), openDownloads: false, redraw };
     states.set(target, state);
   }
   state.redraw = redraw;
@@ -122,7 +124,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       filename.dataset.control = key + ':filename'; filename.setAttribute('aria-label', 'MP4 filename');
       filename.addEventListener('input', () => { form.filename = filename.value; updateButton(); });
       filenameLabel.append(filename);
-      const rename = element(document, 'details', undefined, 'rename');
+      const rename = element(document, 'details', undefined, 'rename') as HTMLDetailsElement;
       rename.append(element(document, 'summary', 'Rename'), filenameLabel);
       const qualityLabel = element(document, 'label', undefined, 'quality');
       const quality = element(document, 'select') as HTMLSelectElement;
@@ -132,7 +134,7 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         unavailable.value = form.variantId!; unavailable.selected = true; quality.append(unavailable);
       }
       for (const variant of variants) {
-        const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : 'Source quality') as HTMLOptionElement;
+        const option = element(document, 'option', variant.height ? `${variant.height}p` : variant.bandwidth ? formatBitrate(variant.bandwidth) : 'Source quality') as HTMLOptionElement;
         option.value = variant.id; option.selected = variant.id === form.variantId; quality.append(option);
       }
       quality.addEventListener('change', () => { form.variantId = quality.value || undefined; updateButton(); });
@@ -174,19 +176,41 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
       button.addEventListener('click', () => {
         const current = intent();
         if (button.disabled || state.pending.has(current)) return;
+        state.openDownloads = true;
         // Renew only on this explicit click after the matching request has safely settled.
         const request: DownloadStartRequest = { requestId: requestId(state, current, options, intentStatus().renewable), tabId: tab.id, epoch: tab.epoch,
           mediaId: item.id, instance: item.instance ?? 0, filename: form.filename, ...(form.variantId ? { variantId: form.variantId } : {}) };
-        void perform(state, current, () => options.start(request), job => {
+        void perform(state, current, async () => {
+          try {
+            const outcome = await options.start(request);
+            if (!outcome.ok && state.openDownloads) state.openDownloads = false;
+            return outcome;
+          } catch (error) {
+            if (state.openDownloads) state.openDownloads = false;
+            throw error;
+          }
+        }, job => {
           const accepted = state.intents.find(intent => intent.key === current && intent.id === request.requestId);
           if (accepted) { accepted.jobId = job.id; persistIntents(state, options); }
         });
+      });
+      filename.addEventListener('keydown', event => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        rename.open = false;
+        rename.removeAttribute('open');
+        if (!button.disabled) button.click();
       });
       section.append(button, selectionMessage, feedback(document, state, intent()), rename);
       return section;
     },
     jobs(tab?: TabState): HTMLElement {
-      const section = element(document, 'details', undefined, 'download-jobs');
+      const section = element(document, 'details', undefined, 'download-jobs') as HTMLDetailsElement;
+      if (state.openDownloads) {
+        section.open = true;
+        section.setAttribute('open', '');
+        state.openDownloads = false;
+      }
       const summary = element(document, 'summary', 'Downloads');
       const running = options.jobs.filter(job => active.has(job.phase)).length;
       const failed = options.jobs.filter(job => job.phase === 'failed' || job.phase === 'interrupted').length;
@@ -255,13 +279,29 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
         }[job.phase];
         article.append(element(document, 'p', phase, 'job-phase'));
         const p = job.progress;
-        const size = p.estimatedMediaBytes ? `Estimated media size: ${p.estimatedMediaBytes.toLocaleString()} bytes` :
-          job.phase === 'complete' ? `Saved size: ${p.outputBytes.toLocaleString()} bytes` : 'Total size unknown';
-        technical.append(element(document, 'p', `Media read: ${p.inputBytes.toLocaleString()} bytes · MP4 written: ${p.outputBytes.toLocaleString()} bytes · ${size}`, 'muted'));
+        const size = p.estimatedMediaBytes ? `Estimated media size: ${formatBytes(p.estimatedMediaBytes)}` :
+          job.phase === 'complete' ? `Saved size: ${formatBytes(p.outputBytes)}` : 'Total size unknown';
+        technical.append(element(document, 'p', `Media read: ${formatBytes(p.inputBytes)} · MP4 written: ${formatBytes(p.outputBytes)} · ${size}`, 'muted'));
         if (p.seconds !== undefined && p.duration !== undefined && p.duration > 0) {
+          const current = Math.max(0, Math.min(p.seconds, p.duration));
+          const pct = Math.min(100, Math.max(0, Math.round((p.seconds / p.duration) * 100)));
           const progress = element(document, 'progress') as HTMLProgressElement;
-          progress.max = p.duration; progress.value = Math.min(p.seconds, p.duration); progress.setAttribute('aria-label', 'Media time processed');
+          progress.max = p.duration; progress.value = current; progress.setAttribute('aria-label', 'Media time processed');
+          article.append(progress, element(document, 'p', `${pct}% · ${formatDuration(current)} / ${formatDuration(p.duration)}`, 'job-progress muted'));
+        } else if (p.estimatedMediaBytes !== undefined && p.estimatedMediaBytes > 0 && (active.has(job.phase) || p.outputBytes > 0)) {
+          const done = Math.max(0, Math.min(p.outputBytes, p.estimatedMediaBytes));
+          const pct = Math.min(100, Math.max(0, Math.round((p.outputBytes / p.estimatedMediaBytes) * 100)));
+          const progress = element(document, 'progress') as HTMLProgressElement;
+          progress.max = p.estimatedMediaBytes; progress.value = done; progress.setAttribute('aria-label', 'Media bytes copied');
+          article.append(progress, element(document, 'p', `${pct}% · ${formatBytePair(done, p.estimatedMediaBytes)}`, 'job-progress muted'));
+        } else if (job.phase === 'resolving' || job.phase === 'processing' || job.phase === 'ready-to-save' || job.phase === 'saving') {
+          const progress = element(document, 'progress') as HTMLProgressElement;
+          progress.setAttribute('aria-label', 'Download progress');
           article.append(progress);
+          if (p.outputBytes > 0 || p.inputBytes > 0) {
+            const label = p.outputBytes > 0 ? `${formatBytes(p.outputBytes)} downloaded` : `${formatBytes(p.inputBytes)} read`;
+            article.append(element(document, 'p', label, 'job-progress muted'));
+          }
         }
         if (job.failure) {
           article.append(element(document, 'p', job.failure.message, 'error'));
@@ -269,7 +309,34 @@ export function downloadView(target: HTMLElement, options: DownloadViewOptions, 
           technical.append(element(document, 'p', [stage && stages[stage], httpStatus && `HTTP ${httpStatus}`, code]
             .filter(Boolean).join(' · '), 'muted'));
         }
-        if (job.phase === 'complete') article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
+        if (job.phase === 'complete') {
+          article.append(element(document, 'p', 'Chrome completed the file save.', 'muted'));
+          if (job.browserDownloadId !== undefined && options.show) {
+            const key = JSON.stringify(['show', job.id]);
+            const button = element(document, 'button', state.pending.has(key) ? 'Opening…' : 'Show in folder', 'download-show') as HTMLButtonElement;
+            button.type = 'button';
+            button.dataset.control = key;
+            button.disabled = state.pending.has(key);
+            button.addEventListener('click', () => {
+              if (button.disabled || state.pending.has(key)) return;
+              state.pending.add(key);
+              state.errors.delete(key);
+              state.redraw();
+              void (async () => {
+                try {
+                  const outcome = await options.show!(job.id);
+                  if (!outcome.ok) state.errors.set(key, `${outcome.error.code}: ${outcome.error.message}`);
+                } catch {
+                  state.errors.set(key, 'Could not open the downloaded file in its folder.');
+                } finally {
+                  state.pending.delete(key);
+                  state.redraw();
+                }
+              })();
+            });
+            article.append(button, feedback(document, state, key));
+          }
+        }
         const cleanupPending = !active.has(job.phase) && !!(job.attachment || job.tempFile);
         if (cleanupPending) article.append(element(document, 'p', 'Finishing resource cleanup. Retry becomes available when cleanup completes.', 'muted'));
         const blocked = cleanupPending || job.failure?.code === 'download-save-uncertain';
