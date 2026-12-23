@@ -72,7 +72,7 @@ export function createBrowserDownloadAdapter(
       chrome.offscreen.createDocument({
         url: 'offscreen.html',
         reasons: [chrome.offscreen.Reason.WORKERS, chrome.offscreen.Reason.BLOBS],
-        justification: 'Remux selected HLS in a local worker and save its finalized file-backed MP4.',
+        justification: 'Fetch and remux selected HLS, DASH, or direct media in a local worker and save the finalized file.',
       }),
     close: () => chrome.offscreen.closeDocument(),
   });

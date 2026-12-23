@@ -113,7 +113,7 @@ flowchart LR
 
 ## Permissions & privacy
 
-OmniGrab requests `webRequest`, `webNavigation`, `storage`, `downloads`, `offscreen`, `unlimitedStorage`, and `http://*/*` + `https://*/*` host access solely to observe media requests, probe manifests in embedded players, store temporary OPFS output, and save files via Chrome. Previews and remuxing run locally; no data is sent to OmniGrab servers.
+OmniGrab requests `webRequest`, `webNavigation`, `storage`, `downloads`, `offscreen`, `unlimitedStorage`, and `http://*/*` + `https://*/*` host access solely to observe media requests, probe manifests in embedded players, store temporary OPFS output, and save files via Chrome. Previews and remuxing run locally; no data is sent to OmniGrab servers. See [PRIVACY.md](PRIVACY.md) for the full privacy policy.
 
 ## Development
 
@@ -134,6 +134,7 @@ After rebuilding, reload OmniGrab on `chrome://extensions` and refresh the sourc
 | Unit tests | `npm test` |
 | Build & audit `dist/` | `npm run build` |
 | Full check | `npm run check` |
+| Package CWS zip | `npm run package` (produces `release/omnigrab-<version>.zip`) |
 
 `scripts/build.mjs` bundles all entry points for Chrome 120+, copies the verified licenses and local Nunito Sans font subset, and fails if any unexpected file appears in `dist/` or if the `fast-xml-parser` MIT banner or Mediabunny license hash does not match.
 
@@ -150,7 +151,7 @@ node tests/popup-browser.mjs --repeat-settled
 
 ## License and credits
 
-[package.json](package.json) marks this package as `private`. **The repository does not currently contain a root project-wide license file.**
+OmniGrab is licensed under the MIT License ([LICENSE](LICENSE)).
 
 Bundled third-party components and notices:
 

@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OmniGrab Privacy Policy</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #1e342c;
+      --surface: #274037;
+      --surface-alt: #30483e;
+      --line: #41594b;
+      --ink: #f3f6e7;
+      --muted: #bdcdbd;
+      --accent: #c7e699;
+      --accent-ink: #1c3728;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 40px 20px 64px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+      font-size: 15px;
+      line-height: 1.65;
+    }
+
+    .container {
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    header {
+      padding-bottom: 24px;
+      margin-bottom: 28px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .eyebrow {
+      display: inline-block;
+      margin-bottom: 10px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--surface-alt);
+      border: 1px solid var(--line);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(1.75rem, 3.2vw, 2.25rem);
+      line-height: 1.2;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+    }
+
+    .updated {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    section {
+      margin-bottom: 20px;
+      padding: 22px 24px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+    }
+
+    h2 {
+      margin: 0 0 12px;
+      font-size: 1.15rem;
+      font-weight: 800;
+      letter-spacing: -0.015em;
+      color: var(--accent);
+    }
+
+    p {
+      margin: 0 0 12px;
+    }
+
+    p:last-child,
+    ul:last-child,
+    .table-wrap:last-child {
+      margin-bottom: 0;
+    }
+
+    ul {
+      margin: 0 0 12px;
+      padding-left: 20px;
+    }
+
+    li {
+      margin-bottom: 8px;
+    }
+
+    li:last-child {
+      margin-bottom: 0;
+    }
+
+    code {
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--line);
+      color: var(--ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      font-size: 0.9em;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 10px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+
+    th,
+    td {
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--line);
+    }
+
+    th {
+      color: var(--accent);
+      font-weight: 700;
+      background: var(--surface-alt);
+    }
+
+    tr:last-child td {
+      border-bottom: 0;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+
+    a:hover {
+      color: var(--ink);
+    }
+
+    a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+      border-radius: 4px;
+    }
+
+    footer {
+      margin-top: 28px;
+      padding-top: 18px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+    }
+
+    @media (max-width: 600px) {
+      body {
+        padding: 24px 14px 48px;
+      }
+
+      section {
+        padding: 18px 16px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <span class="eyebrow">Chrome Extension</span>
+      <h1>OmniGrab Privacy Policy</h1>
+      <p class="updated">Last updated: December 23, 2026</p>
+    </header>
+
+    <main>
+      <section>
+        <h2>Summary</h2>
+        <p>OmniGrab is a Chrome extension that detects playable media on the active page and saves supported HLS, DASH, and direct video or audio files locally inside Chrome.</p>
+        <ul>
+          <li><strong>Local-only processing:</strong> Detection, preview generation, manifest parsing, remuxing, and file saving run entirely on your device.</li>
+          <li><strong>No servers or tracking:</strong> OmniGrab has no backend servers, collects no analytics or telemetry, and does not track your browsing history or behavior.</li>
+          <li><strong>No data sales or transfers:</strong> OmniGrab does not sell, rent, share, or transmit your data to third parties or external services.</li>
+          <li><strong>No remote code or remote fonts:</strong> All executable code and the bundled font subset ship inside the extension package. No remote scripts or web fonts are loaded at runtime.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Data Processed Locally</h2>
+        <p>OmniGrab stores only the minimum browser-local state needed to detect media on open tabs and complete downloads you request:</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Storage location</th>
+                <th>What is stored</th>
+                <th>Retention</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>chrome.storage.session</code></td>
+                <td>Transient media and page metadata observed on open tabs (detected media URLs, titles, MIME types, sizes, durations, manifest variants, and detection diagnostics).</td>
+                <td>Cleared automatically when a tab navigates/closes or when the browser session ends.</td>
+              </tr>
+              <tr>
+                <td><code>chrome.storage.local</code></td>
+                <td>User-initiated download queue entries, chosen output filename and quality, progress status, history, and failure diagnostics (stage, HTTP status, bytes transferred).</td>
+                <td>Kept locally until you click <strong>Clear</strong> in the popup&rsquo;s <strong>Downloads</strong> view or uninstall OmniGrab.</td>
+              </tr>
+              <tr>
+                <td>Origin Private File System (OPFS)</td>
+                <td>Temporary download and remux buffers created while fetching and assembling media files.</td>
+                <td>Removed automatically after Chrome saves the completed file or when cleanup runs after cancellation/failure.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section>
+        <h2>Permissions Used and Why</h2>
+        <p>OmniGrab requests only the permissions required to find and save media locally:</p>
+        <ul>
+          <li><strong><code>webRequest</code></strong> &mdash; Passively observes response metadata (such as URLs, content types, and sizes) for media files and manifests loaded in the active tab.</li>
+          <li><strong><code>webNavigation</code></strong> &mdash; Tracks top-level navigations and iframe lifecycles so detected media stays associated with the right tab and stale entries are cleared.</li>
+          <li><strong><code>storage</code></strong> &mdash; Stores transient per-tab detection state in <code>chrome.storage.session</code> and your download queue/history in <code>chrome.storage.local</code>.</li>
+          <li><strong><code>downloads</code></strong> &mdash; Hands completed files to Chrome&rsquo;s built-in Downloads manager so they are saved to your chosen downloads folder.</li>
+          <li><strong><code>offscreen</code></strong> &mdash; Creates a short-lived offscreen document and Web Worker to fetch, remux, and buffer media reliably even when the popup is closed.</li>
+          <li><strong><code>unlimitedStorage</code></strong> &mdash; Reserves temporary OPFS space so large video downloads and remux buffers do not fail prematurely under default quota limits.</li>
+          <li><strong><code>http://*/*</code> and <code>https://*/*</code> (<code>host_permissions</code>)</strong> &mdash; Needed to detect media across arbitrary websites, inspect embedded iframes, probe HLS/DASH manifests, and fetch media streams you choose to save.</li>
+          <li><strong><code>ISOLATED</code>-world content scripts</strong> &mdash; Observe <code>&lt;video&gt;</code> / <code>&lt;audio&gt;</code> DOM elements, shadow roots, and Resource Timing entries, generate local previews, and fetch page-accessible manifests without sharing JavaScript globals with the page.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Sensitive URLs</h2>
+        <p>Some websites include temporary access tokens, signatures, or session parameters inside media URLs. OmniGrab uses those URLs strictly locally in your browser to probe manifests and fetch media you explicitly choose to download. They are never sent to OmniGrab or any third party.</p>
+        <p>If you copy a URL from <strong>Source details</strong> or share diagnostics, review the URL first and treat it as private.</p>
+      </section>
+
+      <section>
+        <h2>Chrome Web Store Limited Use Compliance</h2>
+        <p>OmniGrab&rsquo;s use and transfer of information received from Google APIs and Chrome extension APIs adheres to the <a href="https://developer.chrome.com/docs/webstore/program-policies/user-data-policy/" rel="noopener noreferrer">Chrome Web Store User Data Policy</a>, including the Limited Use requirements.</p>
+        <ul>
+          <li>Data is used solely to provide OmniGrab&rsquo;s user-facing media detection and local download features.</li>
+          <li>Data is not transferred to third parties, used for advertising, sold, or used to determine creditworthiness or lending purposes.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Data Deletion and User Control</h2>
+        <p>You remain in full control of all locally stored data:</p>
+        <ul>
+          <li><strong>Clear download history:</strong> Open the OmniGrab popup, expand <strong>Downloads</strong>, and click <strong>Clear</strong>.</li>
+          <li><strong>Clear detected tab state:</strong> Close or refresh the tab, or close Chrome to clear <code>chrome.storage.session</code>.</li>
+          <li><strong>Remove all extension data:</strong> Uninstall OmniGrab from <code>chrome://extensions</code> to delete all local storage and OPFS files created by the extension.</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>Contact and Support</h2>
+        <p>If you have questions, privacy concerns, or bug reports, please open an issue on GitHub:</p>
+        <p><a href="https://github.com/Jaynik-S/OmniGrab/issues" rel="noopener noreferrer">https://github.com/Jaynik-S/OmniGrab/issues</a></p>
+      </section>
+    </main>
+
+    <footer>
+      <p>OmniGrab &middot; Local-only media detection and saving for Chrome &middot; <a href="https://github.com/Jaynik-S/OmniGrab" rel="noopener noreferrer">GitHub Repository</a></p>
+    </footer>
+  </div>
+</body>
+</html>

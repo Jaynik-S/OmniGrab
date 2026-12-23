@@ -38,4 +38,22 @@ async function audit(dir, prefix = '') {
 await audit('dist');
 if (allowed.size) throw new Error(`Missing build artifacts: ${[...allowed].join(', ')}`);
 if (!(await readFile('dist/background.js', 'utf8')).includes(parserNotice)) throw new Error('Missing fast-xml-parser MIT notice in background bundle');
+const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+for (const size of [16, 32, 48, 128]) {
+  const icon = await readFile(`dist/icons/omnigrab-${size}.png`);
+  if (icon.length < 24 || !icon.subarray(0, 8).equals(pngSignature) || icon.toString('ascii', 12, 16) !== 'IHDR') {
+    throw new Error(`Invalid PNG icon: dist/icons/omnigrab-${size}.png`);
+  }
+  const width = icon.readUInt32BE(16);
+  const height = icon.readUInt32BE(20);
+  if (width !== size || height !== size) {
+    throw new Error(`Icon size mismatch for omnigrab-${size}.png: expected ${size}x${size}, got ${width}x${height}`);
+  }
+}
+const manifest = JSON.parse(await readFile('dist/manifest.json', 'utf8'));
+const pkg = JSON.parse(await readFile('package.json', 'utf8'));
+if (manifest.version !== pkg.version) throw new Error(`Version mismatch: manifest ${manifest.version} !== package.json ${pkg.version}`);
+if (typeof manifest.description !== 'string' || manifest.description.length > 132) {
+  throw new Error(`Manifest description exceeds 132 characters (${manifest.description?.length ?? 'invalid'})`);
+}
 console.log(`Built and audited ${artifactCount} extension files; local branding, host/worker and verified licenses; research and fixtures excluded.`);
