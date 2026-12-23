@@ -27,6 +27,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
  const now = d.now ?? Date.now, uuid = d.uuid ?? (() => crypto.randomUUID());
  let tail = Promise.resolve();
  let recoveryDelay = 500;
+ let sweepNeeded = false;
  const serial = <T>(work: () => Promise<T>): Promise<T> => { const next = tail.then(work); tail = next.then(()=>{},()=>{}); return next; };
  const error = (code: string, job?: DownloadJob): JobOutcome => ({ok:false,error:{code,message:code==='download-cleanup-pending'?'Download cleanup is still waiting for resource settlement. Recovery will retry automatically.':failureMessage(code) ?? code.replaceAll('-',' ')},...(job ? {job} : {})});
  const readJob = async (id: string) => (await d.store.read()).jobs.find(j=>j.id===id);
@@ -39,6 +40,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   const state = await d.store.dispatch(s=>({...s,jobs:s.jobs.map(j=>j.id===id?next:j)}));return state.jobs.find(j=>j.id===id)!;
  }
  async function cleanup(job: DownloadJob): Promise<boolean> {
+  if(job.attachment || job.tempFile)sweepNeeded=true;
   // A host that never accepted run could not issue any page-side media reads.
   const unstarted=!!job.attachment && (await d.host.status()).some(status=>status.jobId===job.id&&!status.started);
   await d.host.cancel(job.id);
@@ -77,6 +79,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   let jobs=(await d.store.read()).jobs;
   if(d.store.error?.startsWith('Invalid or unavailable'))throw Error('download-metadata-unavailable');
   for(const job of jobs.filter(j=>isTerminalPhase(j.phase)&&j.failure?.code==='download-save-uncertain')) {
+   sweepNeeded=true;
    const matches=await d.browser.search(job);
    if(matches.length!==1)return;
    const transfer=matches[0]!;
@@ -88,9 +91,11 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   // Unsettled old identities block all replacement IO, including after a host/browser restart.
   for(const job of jobs.filter(j=>isTerminalPhase(j.phase) && (j.attachment || j.tempFile || j.failure?.code==='download-cleanup-pending')))if(!await cleanup(job))return;
   const statuses=await d.host.status();
+  if(statuses.length)sweepNeeded=true;
   jobs=(await d.store.read()).jobs;
   const active=jobs.find(j=>!isTerminalPhase(j.phase)&&j.phase!=='queued');
   if(active) {
+   sweepNeeded=true;
    if(active.saveIntent || active.browserDownloadId!==undefined)await browserState(active);
    else {
     const status=statuses.find(s=>s.jobId===active.id);
@@ -110,9 +115,16 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   jobs=(await d.store.read()).jobs;
   if(jobs.some(j=>!isTerminalPhase(j.phase)&&j.phase!=='queued'||isTerminalPhase(j.phase)&&j.attachment))return;
   const queued=jobs.find(j=>j.phase==='queued');
-  if(!queued) {await d.host.sweep(jobs.flatMap(j=>j.tempFile?[j.tempFile]:[]));return;}
+  if(!queued) {
+   if(sweepNeeded || await d.host.exists?.()) {
+    await d.host.sweep(jobs.flatMap(j=>j.tempFile?[j.tempFile]:[]));
+    sweepNeeded=false;
+   }
+   return;
+  }
   if(!await d.validate(queued.selection)) {await finish(queued,'failed','download-stale-selection');return reconcileInner();}
-  let job=await patch(queued.id,j=>{j.phase='resolving';j.tempFile=j.id+'.mp4';j.attachment={jobId:j.id,capability:d.capability?.() ?? crypto.randomUUID()+crypto.randomUUID(),tabId:j.selection.tabId,frameId:j.selection.frameId,documentId:j.selection.documentId};});
+  let job=await patch(queued.id,j=>{j.phase='resolving';j.tempFile=j.id+'.'+j.selection.output;j.attachment={jobId:j.id,capability:d.capability?.() ?? crypto.randomUUID()+crypto.randomUUID(),tabId:j.selection.tabId,frameId:j.selection.frameId,documentId:j.selection.documentId};});
+  sweepNeeded=true;
   let attachAttempted=false;
   try {const attachment=await d.host.prepare(job);attachAttempted=true;await d.attach(attachment);await d.host.run(job.id);}
   catch {
@@ -141,12 +153,26 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
   let jobs: DownloadJob[]=[];
   try {jobs=(await d.store.read()).jobs;}
   catch {failure??={code:'download-reconcile-failed',message:'Download metadata could not be read. Recovery will be retried.'};}
+  const pending=!!failure || jobs.some(job=>
+   !isTerminalPhase(job.phase) ||
+   !!job.attachment ||
+   !!job.tempFile ||
+   job.failure?.code==='download-save-uncertain' ||
+   (!!job.saveIntent && job.browserDownloadId===undefined)
+  );
+  let recoverySettled=true;
   if(d.scheduleRecovery) {
-   const pending=!!failure || jobs.some(job=>!isTerminalPhase(job.phase) || job.attachment || job.tempFile || job.failure?.code==='download-save-uncertain');
    try {
     await d.scheduleRecovery(pending?recoveryDelay:0);
     recoveryDelay=pending?Math.min(recoveryDelay*2,5000):500;
-   }catch {failure??={code:'download-recovery-schedule-failed',message:'Download recovery could not be scheduled. Reopen the popup to retry cleanup.'};}
+   }catch {
+    recoverySettled=false;
+    failure??={code:'download-recovery-schedule-failed',message:'Download recovery could not be scheduled. Reopen the popup to retry cleanup.'};
+   }
+  }
+  if(!pending && recoverySettled && d.host.close) {
+   try {await d.host.close();}
+   catch {/* Closing an idle offscreen document is best-effort. */}
   }
   return failure?{ok:false as const,error:failure,jobs}:{ok:true as const,jobs};
  });
@@ -158,7 +184,7 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
     if(d.store.error)return error('download-metadata-unavailable');
     const existing=jobs.find(j=>j.requestId===request?.requestId);if(existing)return {ok:true,job:existing};
     const selection=await d.select(request);if(!await d.validate(selection))return error('download-stale-selection');
-    const same=jobs.find(j=>!isTerminalPhase(j.phase)&&j.selection.sourceUrl===selection.sourceUrl&&j.selection.videoUrl===selection.videoUrl&&j.selection.audioUrl===selection.audioUrl);if(same)return {ok:true,job:same};
+    const same=jobs.find(j=>!isTerminalPhase(j.phase)&&j.selection.sourceUrl===selection.sourceUrl&&j.selection.videoUrl===selection.videoUrl&&j.selection.audioUrl===selection.audioUrl&&j.selection.protocol===selection.protocol&&(selection.protocol!=='dash'||j.selection.requestedVariantId===selection.requestedVariantId));if(same)return {ok:true,job:same};
     if(jobs.filter(j=>j.phase==='queued').length>=2)return error('download-queue-full');
     const time=now();const job: DownloadJob={version:1,id:uuid(),requestId:request.requestId,selection,phase:'queued',createdAt:time,updatedAt:time,progress:{phase:'processing',inputBytes:0,outputBytes:0}};
     await d.store.dispatch(s=>({...s,jobs:[...s.jobs,job]}));return {ok:true,job};

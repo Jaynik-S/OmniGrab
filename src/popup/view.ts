@@ -1,5 +1,5 @@
 import { renderPreviews } from './previews.ts';
-import { audioOnly } from '../core/classify.ts';
+import { audioOnly, directOutput } from '../core/classify.ts';
 import type { MediaItem, TabState, Variant } from '../core/model.ts';
 import { downloadView } from './download-view.ts';
 import type { DownloadViewOptions } from './download-view.ts';
@@ -46,15 +46,20 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
   description.append(title);
   const source = node(document, 'details', undefined, 'source-details');
   source.append(node(document, 'summary', 'Source details'), node(document, 'p', item.url, 'url'));
+  const outputLabel = (item.type === 'direct' ? directOutput(item) ?? 'mp4' : 'mp4').toUpperCase();
+  const hasDownload = !!controls?.querySelector('.download-start');
   if (video) {
     const preview = node(document, 'div', undefined, 'preview');
     preview.setAttribute('aria-hidden', 'true');
     heading.append(preview);
     let host = '';
     try { host = new URL(tab?.url || item.url).hostname.replace(/^www\./, ''); } catch { /* No page host. */ }
-    const format = controls?.querySelector('.download-start') ? 'MP4' : protocol;
+    const format = hasDownload ? outputLabel : protocol;
     const duration = item.live ? 'Live' : item.duration !== undefined ? formatDuration(item.duration) : undefined;
     description.append(node(document, 'p', [host, duration, format].filter(Boolean).join(' · '), 'media-metadata'));
+  } else if (hasDownload) {
+    const duration = item.live ? 'Live' : item.duration !== undefined ? formatDuration(item.duration) : undefined;
+    description.append(node(document, 'p', [duration, outputLabel].filter(Boolean).join(' · '), 'media-metadata'));
   } else {
     description.append(node(document, 'p', `${protocol} · ${item.status}`, 'media-metadata'));
   }
@@ -68,8 +73,8 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
   if (qualities.length) source.append(node(document, 'p', `Qualities: ${qualities.map(height => `${height}p`).join(' · ')}`, 'qualities'));
   if (item.reason) article.append(node(document, 'p', item.reason, 'error'));
 
-  if (controls?.querySelector('.download-start')) {
-    source.append(node(document, 'p', item.type === 'direct' ? 'Output: MP4 · Original file' : 'Output: MP4 · Original video and audio', 'output'));
+  if (hasDownload) {
+    source.append(node(document, 'p', item.type === 'direct' ? `Output: ${outputLabel} · Original file` : 'Output: MP4 · Original video and audio', 'output'));
   }
   source.append(node(document, 'p', `Source protocol: ${protocol}`, 'muted'));
   if (item.mime) source.append(node(document, 'p', `Response MIME: ${item.mime}`, 'muted'));
@@ -97,6 +102,69 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
   return article;
 }
 
+function assignDetailsKeys(details: Iterable<HTMLDetailsElement>, opened: ReadonlySet<string>): void {
+  let index = 0;
+  for (const detail of details) {
+    const owner = detail.closest<HTMLElement>('.media')?.dataset.sourceKey ?? detail.closest<HTMLElement>('.download-job')?.dataset.jobId ?? '';
+    detail.dataset.detailsKey = `${owner}:${detail.className || detail.querySelector('summary')?.textContent || index}`;
+    if (opened.has(detail.dataset.detailsKey)) detail.open = true;
+    index++;
+  }
+}
+
+function updateDiagnosticsFailed(diagnostics: HTMLElement, downloads?: DownloadViewOptions): void {
+  const failed = downloads?.jobs.filter(job => job.phase === 'failed').length ?? 0;
+  const existing = diagnostics.querySelector<HTMLElement>('.diagnostics-failed-downloads');
+  if (!failed) {
+    existing?.remove();
+    return;
+  }
+  const message = `${failed} failed download${failed === 1 ? '' : 's'} in history. See Download details for the cause.`;
+  if (existing) existing.textContent = message;
+  else diagnostics.append(node(diagnostics.ownerDocument, 'p', message, 'diagnostics-failed-downloads error'));
+}
+
+export function renderDownloads(target: HTMLElement, tab: TabState | undefined, downloads: DownloadViewOptions): void {
+  const document = target.ownerDocument;
+  const existingJobs = target.querySelector<HTMLDetailsElement>('.download-jobs');
+  const focus = document.activeElement as HTMLElement | null;
+  const focusInJobs = !!(existingJobs && focus && existingJobs.contains(focus));
+  const control = focusInJobs ? focus.dataset?.control : undefined;
+  const selection = focusInJobs && focus.tagName === 'INPUT'
+    ? [(focus as HTMLInputElement).selectionStart, (focus as HTMLInputElement).selectionEnd, (focus as HTMLInputElement).selectionDirection] as const
+    : undefined;
+  const scrollTop = document.documentElement.scrollTop;
+  const opened = new Set<string>();
+  if (existingJobs) {
+    for (const detail of [existingJobs, ...existingJobs.querySelectorAll<HTMLDetailsElement>('details')]) {
+      if ((detail.open || detail.hasAttribute('open')) && detail.dataset.detailsKey) {
+        opened.add(detail.dataset.detailsKey);
+      }
+    }
+  }
+  const view = downloadView(target, downloads, downloads.redraw ?? (() => renderDownloads(target, tab, downloads)));
+  view.updateSources();
+  const diagnostics = target.querySelector<HTMLDetailsElement>('.diagnostics');
+  if (downloads.jobs.length > 0) {
+    const nextJobs = view.jobs(tab) as HTMLDetailsElement;
+    assignDetailsKeys([nextJobs, ...nextJobs.querySelectorAll<HTMLDetailsElement>('details')], opened);
+    if (existingJobs) existingJobs.replaceWith(nextJobs);
+    else if (diagnostics) diagnostics.before(nextJobs);
+    else target.append(nextJobs);
+    if (control) {
+      const replacement = [...nextJobs.querySelectorAll<HTMLElement>('[data-control]')].find(value => value.dataset.control === control);
+      replacement?.focus({ preventScroll: true });
+      if (selection && replacement?.tagName === 'INPUT' && selection[0] !== null) {
+        (replacement as HTMLInputElement).setSelectionRange(selection[0], selection[1], selection[2] ?? undefined);
+      }
+    }
+  } else {
+    existingJobs?.remove();
+  }
+  if (diagnostics) updateDiagnosticsFailed(diagnostics, downloads);
+  document.documentElement.scrollTop = scrollTop;
+}
+
 export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, copy: (url: string) => void, downloads?: DownloadViewOptions): void {
   const document = target.ownerDocument;
   const tab = response.tab;
@@ -104,9 +172,10 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
   const control = focus?.dataset?.control;
   const selection = focus?.tagName === 'INPUT' ? [focus.selectionStart, focus.selectionEnd, focus.selectionDirection] as const : undefined;
   const scrollTop = document.documentElement.scrollTop;
-  const opened = [...target.querySelectorAll<HTMLElement>('details[open]')].map(detail => detail.dataset.detailsKey).filter(Boolean);
-  const view = downloads ? downloadView(target, downloads, () => renderSnapshot(target, response, copy, downloads)) : undefined;
+  const opened = new Set([...target.querySelectorAll<HTMLElement>('details[open]')].map(detail => detail.dataset.detailsKey).filter((key): key is string => Boolean(key)));
+  const view = downloads ? downloadView(target, downloads, downloads.redraw ?? (() => renderDownloads(target, tab, downloads))) : undefined;
   target.replaceChildren();
+  view?.updateSources();
   if (response.error) target.append(node(document, 'p', response.error, 'error'));
   const context = node(document, 'section', undefined, 'context');
   context.append(node(document, 'span', 'On this page', 'context-label'));
@@ -140,7 +209,7 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
     const label = node(document, 'h2', video ? 'Videos found' : 'Audio found');
     label.append(node(document, 'span', String(group.length), 'source-count'));
     section.append(label);
-    for (const item of group) section.append(renderItem(document, item, tab, copy, video && tab ? view?.source(item, tab) : undefined));
+    for (const item of group) section.append(renderItem(document, item, tab, copy, tab ? view?.source(item, tab) : undefined));
     target.append(section);
   }
   if (secondary.length) {
@@ -159,15 +228,9 @@ export function renderSnapshot(target: HTMLElement, response: SnapshotResponse, 
   diagnostics.append(node(document, 'p', `${items.length} sources · ${tab?.dropped ?? 0} observations/items dropped by retention limits`));
   for (const error of tab?.errors ?? []) diagnostics.append(node(document, 'p', error, 'error'));
   if (!tab?.errors.length) diagnostics.append(node(document, 'p', 'No discovery errors recorded. Browser permissions, closed shadow roots and unexposed media buffers may limit discovery.', 'muted'));
-  const failed = downloads?.jobs.filter(job => job.phase === 'failed').length;
-  if (failed) diagnostics.append(node(document, 'p',
-    `${failed} failed download${failed === 1 ? '' : 's'} in history. See Download details for the cause.`, 'error'));
+  updateDiagnosticsFailed(diagnostics, downloads);
   target.append(diagnostics);
-  for (const [index, detail] of [...target.querySelectorAll('details')].entries()) {
-    const owner = detail.closest<HTMLElement>('.media')?.dataset.sourceKey ?? detail.closest<HTMLElement>('.download-job')?.dataset.jobId ?? '';
-    detail.dataset.detailsKey = `${owner}:${detail.className || detail.querySelector('summary')?.textContent || index}`;
-    if (opened.includes(detail.dataset.detailsKey)) detail.open = true;
-  }
+  assignDetailsKeys(target.querySelectorAll<HTMLDetailsElement>('details'), opened);
   if (control) {
     const replacement = [...target.querySelectorAll<HTMLElement>('[data-control]')].find(value => value.dataset.control === control);
     replacement?.focus({ preventScroll: true });

@@ -40,9 +40,6 @@ test('popup subscribes to separate job metadata without a snapshot feedback loop
       if (message.type === 'download-clear-history') {
         return { ok: true, jobs: [], clearedIds: [saved.id], clearedRequestIds: [saved.requestId] };
       }
-      if (message.type === 'download-show') {
-        return { ok: true };
-      }
       if (message.type === 'snapshot') {
         if (message.tabId === 7 && delayOld) return new Promise(resolve => { delayed = resolve; });
         return { tab: tabs[message.tabId], revision: 1 };
@@ -74,12 +71,154 @@ test('popup subscribes to separate job metadata without a snapshot feedback loop
     delayed!({ tab: tabs[7], revision: 50 }); await settle();
     assert.equal(document.querySelector('.context h2')?.textContent, 'New active tab', 'old reads must not replace the active tab');
     assert.match(document.querySelector('.download-jobs')!.textContent!, /Earlier \/ other source/);
-    changed({ downloadState: { newValue: { version: 1, jobs: [{ ...saved, phase: 'complete', browserDownloadId: 42 }] } } }, 'local'); await settle();
-    document.querySelector<HTMLButtonElement>('.download-show')!.click(); await settle();
-    assert.deepEqual(calls.filter(m => m.type === 'download-show'), [{ type: 'download-show', jobId: saved.id }]);
+    changed({ downloadState: { newValue: { version: 1, jobs: [{ ...saved, phase: 'complete' }] } } }, 'local'); await settle();
     document.querySelector<HTMLButtonElement>('.download-clear')!.click(); await settle();
     assert.equal(calls.filter(m => m.type === 'download-clear-history').length, 1);
     assert.equal(document.querySelector('.download-jobs'), null);
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
+
+test('downloadState storage updates patch download UI incrementally without tearing down media cards', async () => {
+  const document = parseHTML('<html><body><button id="rescan"></button><p id="status"></p><main id="results"></main></body></html>').document;
+  const mediaId = 'https://cdn.test/master.m3u8';
+  const tab: TabState = {
+    id: 7, epoch: 1, url: 'https://page.test/watch', title: 'Episode 1',
+    documents: { 0: 'doc' },
+    media: {
+      [mediaId]: {
+        id: mediaId, url: mediaId, type: 'hls', status: 'confirmed', protected: false,
+        methods: ['resource', 'manifest'], frameIds: [0], documentIds: ['doc'], elementIds: [],
+        firstSeen: 1_000, lastSeen: 2_000, childUrls: [], segmentUrls: [],
+        variants: [
+          { id: 'v1080', kind: 'video', height: 1080, url: 'https://cdn.test/1080.m3u8' },
+          { id: 'v720', kind: 'video', height: 720, url: 'https://cdn.test/720.m3u8' },
+        ],
+      },
+    },
+    updatedAt: 2_000, errors: [], dropped: 0,
+  };
+  let changed!: (changes: any, area: string) => void;
+  const startRequests: any[] = [];
+  let liveJobs: DownloadJob[] = [];
+  const makeJob = (req: any, phase: DownloadJob['phase']): DownloadJob => ({
+    version: 1, id: `job-${req.requestId}`, requestId: req.requestId, createdAt: 10, updatedAt: 20, phase,
+    selection: {
+      tabId: tab.id, epoch: tab.epoch, mediaId, instance: 0, pageUrl: tab.url, frameId: 0, documentId: 'doc',
+      sourceUrl: mediaId, videoUrl: 'https://cdn.test/1080.m3u8', requestedVariantId: req.variantId,
+      filename: req.filename, output: 'mp4', height: 1080,
+    },
+    progress: { phase: 'processing', inputBytes: 512, outputBytes: 768, seconds: 3, duration: 12 },
+  });
+  const chrome = {
+    tabs: { query: async () => [{ id: tab.id }], onActivated: { addListener: () => {} } },
+    storage: { onChanged: { addListener: (fn: typeof changed) => { changed = fn; } } },
+    runtime: {
+      sendMessage: async (message: any) => {
+        if (message.type === 'snapshot') return { tab, revision: 1 };
+        if (message.type === 'download-snapshot') return { ok: true, jobs: liveJobs };
+        if (message.type === 'download-start') {
+          startRequests.push(message.request);
+          const created = makeJob(message.request, 'queued');
+          liveJobs = [created];
+          return { ok: true, job: created };
+        }
+        if (message.type === 'download-clear-history') {
+          liveJobs = [];
+          return { ok: true, jobs: [], clearedIds: startRequests.map(r => `job-${r.requestId}`), clearedRequestIds: startRequests.map(r => r.requestId) };
+        }
+        throw Error(`Unexpected message: ${message.type}`);
+      },
+    },
+  };
+  const originals = ['document', 'chrome', 'localStorage'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
+  try {
+    Object.defineProperty(globalThis, 'document', { value: document, configurable: true });
+    Object.defineProperty(globalThis, 'chrome', { value: chrome, configurable: true });
+    Object.defineProperty(globalThis, 'localStorage', { value: { getItem: () => null, setItem: () => {} }, configurable: true });
+    const popupModule = '../src/popup/index.ts?incremental=1';
+    await import(popupModule);
+    await settle();
+
+    const article = document.querySelector<HTMLElement>('.primary-media article')!;
+    const preview = article.querySelector<HTMLElement>('.preview')!;
+    preview.style.background = 'center / cover url("data:image/jpeg;base64,thumb")';
+    const filename = article.querySelector<HTMLInputElement>('input')!;
+    const quality = article.querySelector<HTMLSelectElement>('select')!;
+    const sourceDetails = article.querySelector<HTMLDetailsElement>('.source-details')!;
+    const renameDetails = article.querySelector<HTMLDetailsElement>('.rename')!;
+    const diagnostics = document.querySelector<HTMLDetailsElement>('.diagnostics')!;
+    const startButton = article.querySelector<HTMLButtonElement>('.download-start')!;
+
+    sourceDetails.open = true;
+    renameDetails.open = true;
+    diagnostics.open = true;
+    filename.value = 'Custom title.mp4';
+    filename.dispatchEvent(new document.defaultView!.Event('input'));
+    filename.focus();
+
+    const assertPreserved = () => {
+      assert.equal(document.querySelector('.primary-media article'), article);
+      assert.equal(document.querySelector('.primary-media .preview'), preview);
+      assert.equal(preview.style.background, 'center / cover url("data:image/jpeg;base64,thumb")');
+      assert.equal(document.querySelector('.primary-media input'), filename);
+      assert.equal(filename.value, 'Custom title.mp4');
+      assert.equal(document.querySelector('.primary-media select'), quality);
+      assert.equal(document.querySelector('.primary-media .source-details'), sourceDetails);
+      assert.equal(sourceDetails.open, true);
+      assert.equal(document.querySelector('.primary-media .rename'), renameDetails);
+      assert.equal(renameDetails.open, true);
+      assert.equal(document.querySelector('.diagnostics'), diagnostics);
+      assert.equal(diagnostics.open, true);
+      assert.equal(document.querySelector('.download-start'), startButton);
+    };
+
+    // Start first download.
+    startButton.click();
+    await settle();
+    assertPreserved();
+    assert.equal(startRequests.length, 1);
+    const firstReqId = startRequests[0].requestId;
+
+    // Emit downloadState progress tick.
+    const processing: DownloadJob = {
+      ...liveJobs[0]!,
+      phase: 'processing',
+      progress: { phase: 'processing', inputBytes: 2048, outputBytes: 4096, seconds: 8, duration: 12 },
+    };
+    liveJobs = [processing];
+    changed({ downloadState: { newValue: { version: 1, jobs: liveJobs } } }, 'local');
+    assertPreserved();
+    assert.equal(startButton.disabled, true);
+    assert.equal(startButton.textContent, 'Download started');
+    assert.equal(document.querySelector('.job-phase')?.textContent, 'Processing media');
+    assert.equal(document.querySelector<HTMLProgressElement>('.download-job progress')?.value, 8);
+
+    // Emit downloadState failure.
+    const failed: DownloadJob = {
+      ...processing,
+      phase: 'failed',
+      failure: { code: 'download-media-http-403', stage: 'media', httpStatus: 403, message: 'HTTP 403 from CDN.' },
+    };
+    liveJobs = [failed];
+    changed({ downloadState: { newValue: { version: 1, jobs: liveJobs } } }, 'local');
+    assertPreserved();
+    assert.equal(startButton.disabled, false);
+    assert.equal(startButton.textContent, 'Download again');
+    assert.match(article.querySelector('.download-unavailable')!.textContent!, /HTTP 403 from CDN/);
+    assert.match(diagnostics.querySelector('.diagnostics-failed-downloads')!.textContent!, /1 failed download/);
+
+    // Clicking the original Download button after incremental downloadState settlement renews the intent.
+    startButton.click();
+    await settle();
+    assertPreserved();
+    assert.equal(startRequests.length, 2);
+    assert.notEqual(startRequests[1].requestId, firstReqId);
+    assert.equal(startRequests[1].filename, 'Custom title.mp4');
   } finally {
     for (const [key, descriptor] of originals) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);

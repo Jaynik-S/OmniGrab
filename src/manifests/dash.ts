@@ -51,7 +51,7 @@ function descend(node: Node, parent: Context): Context {
   };
 }
 
-function checkXml(text: string): void {
+export function checkDashXml(text: string): void {
   // Literal XML text may contain raw ampersands and declaration-like strings.
   // Keep a separator so removing a literal section cannot join entity tokens.
   const entityText = text.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>/g, ' ');
@@ -74,7 +74,7 @@ function checkXml(text: string): void {
   if (valid !== true) throw new Error(`Malformed DASH XML: ${valid.err.msg}`);
 }
 
-function isoDuration(value: string | undefined): number | undefined {
+export function isoDuration(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const match = /^P(?:(\d+(?:\.\d+)?)D)?(?:T(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?)?$/.exec(value);
   if (!match || !match.slice(1).some(Boolean)) throw new Error('Unsupported DASH duration');
@@ -185,7 +185,7 @@ function segments(info: ManifestInfo, context: Context, base: string, id: string
 
 export function parseDash(text: string, baseUrl: string): ManifestInfo {
   checkText(text);
-  checkXml(text);
+  checkDashXml(text);
   const parsed = new XMLParser({ ignoreAttributes: false, removeNSPrefix: true, parseTagValue: false, parseAttributeValue: false, ignoreDeclaration: true, ignorePiTags: true }).parse(text) as Node;
   if (Object.keys(parsed).length !== 1 || !parsed.MPD || typeof parsed.MPD === 'string' || Array.isArray(parsed.MPD)) throw new Error('DASH MPD root required');
   const mpd = parsed.MPD;

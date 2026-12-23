@@ -9,11 +9,13 @@ export interface HostStatus {
 }
 export interface DownloadHost {
  status(): Promise<HostStatus[]>;
+ exists?(): Promise<boolean>;
  prepare(job: DownloadJob): Promise<DownloadAttachment>;
  run(id: string): Promise<void>;
  cancel(id: string): Promise<void>;
  confirm(id: string, capability: string): Promise<void>;
  release(job: DownloadJob): Promise<void>;
  sweep(retained: string[]): Promise<void>;
+ close?(): Promise<void>;
 }
 export const OPFS_NAMESPACE = 'media-downloads-v1';

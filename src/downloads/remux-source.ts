@@ -1,9 +1,10 @@
-import { BufferSource, CustomPathedSource, CustomSource, HLS_FORMATS, Input } from 'mediabunny';
+import { BufferSource, CustomPathedSource, CustomSource, HLS_FORMATS, Input, MP4 } from 'mediabunny';
 import type { SourceRef } from 'mediabunny';
 import type { DownloadPlan, ResourceFetch, ResourceGrant } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
 import { RemuxReadCache } from './remux-read-cache.ts';
 import type { ReadMetrics, ReadOptions } from './remux-read-cache.ts';
+import { httpUrl } from './validation.ts';
 
 /** Mediabunny source ownership; child-source caches and retries stay disabled. */
 export class RemuxSourceAdapter {
@@ -46,17 +47,37 @@ export class RemuxSourceAdapter {
 
   setSegmentGate(gate: (url: string) => Promise<void>): void {
     this.check();
-    for (const url of new Set([this.plan.selection.videoUrl, this.plan.selection.audioUrl])) {
+    const hlsUrls = this.plan.tracks
+      ? new Set([this.plan.tracks.video, this.plan.tracks.audio].filter(t => t?.format === 'hls').map(t => t!.url))
+      : new Set([this.plan.selection.videoUrl, this.plan.selection.audioUrl]);
+    for (const url of hlsUrls) {
       const manifest = this.plan.manifests.find(entry => entry.url === url);
       if (!manifest) continue;
-      const parsed = parseDownloadHls(manifest.text, manifest.url, manifest.url);
+      const baseUrl = httpUrl(manifest.url) ? manifest.url : this.plan.selection.sourceUrl;
+      const parsed = parseDownloadHls(manifest.text, baseUrl, baseUrl);
       for (const line of parsed.text.split('\n')) if (line && !line.startsWith('#')) this.segmentUrls.add(line);
     }
     this.segmentGate = gate;
   }
 
-  open(url: string, probeText?: string): Input {
+  private resourceSource(url: string): CustomSource {
+    let child = this.sources.get(url);
+    if (!child) {
+      child = new CustomSource({ ...this.reads.reader(url), maxCacheSize: 0,
+        handleUnhandledError: error => { this.backgroundError ??= error; } });
+      this.refs.push(child.ref()); this.sources.set(url, child);
+    }
+    return child;
+  }
+
+  open(url: string, probeText?: string, format: 'hls' | 'mp4' = 'hls'): Input {
     this.check();
+    if (format === 'mp4') {
+      if (!this.plan.resources.some(resource => resource.url === url)) throw new Error('Media resource is outside the download plan');
+      const input = new Input({ source: this.resourceSource(url), formats: [MP4] });
+      this.inputs.add(input);
+      return input;
+    }
     if (!this.plan.manifests.some(manifest => manifest.url === url)) throw new Error('Selected playlist is missing');
     const source = new CustomPathedSource(url, async request => {
       if (request.isRoot && probeText !== undefined) return new BufferSource(new TextEncoder().encode(probeText));
@@ -66,13 +87,7 @@ export class RemuxSourceAdapter {
       // Probe Inputs bypass only their own gate, including while another Input awaits validation.
       if (probeText === undefined && this.segmentUrls.has(request.path)) await this.segmentGate?.(request.path);
       this.check();
-      let child = this.sources.get(request.path);
-      if (!child) {
-        child = new CustomSource({ ...this.reads.reader(request.path), maxCacheSize: 0,
-          handleUnhandledError: error => { this.backgroundError ??= error; } });
-        this.refs.push(child.ref()); this.sources.set(request.path, child);
-      }
-      return child;
+      return this.resourceSource(request.path);
     });
     const input = new Input({ source, formats: HLS_FORMATS }); this.inputs.add(input); return input;
   }

@@ -6,6 +6,48 @@ import { prepareSegmentValidation } from './remux-validation.ts';
 import { normalizeMovieTiming } from './mp4-timing.ts';
 import type { DownloadPlan, RemuxProgress, RemuxResult, ResourceFetch, SeekableOutput } from './model.ts';
 
+const VIDEO_CODEC_PATTERNS = {
+  avc: /^avc[13]\./,
+  hevc: /^(?:hvc1|hev1)\./,
+  vp9: /^vp09\./,
+  av1: /^av01\./,
+} as const;
+type SupportedVideoCodec = keyof typeof VIDEO_CODEC_PATTERNS;
+
+const AUDIO_CODEC_PATTERNS = {
+  aac: /^mp4a\.40\./,
+  opus: /^opus$/i,
+  mp3: /^(?:mp3|mp4a\.40\.34|mp4a\.6[9b])$/i,
+  ac3: /^ac-3$/i,
+  eac3: /^ec-3$/i,
+  flac: /^flac$/i,
+} as const;
+type SupportedAudioCodec = keyof typeof AUDIO_CODEC_PATTERNS;
+
+function isSupportedVideoCodec(
+  codec: string | null,
+  config: VideoDecoderConfig | null,
+  format: Mp4OutputFormat,
+): codec is SupportedVideoCodec {
+  return codec !== null &&
+    Object.hasOwn(VIDEO_CODEC_PATTERNS, codec) &&
+    format.getSupportedVideoCodecs().includes(codec as SupportedVideoCodec) &&
+    !!config &&
+    VIDEO_CODEC_PATTERNS[codec as SupportedVideoCodec].test(config.codec);
+}
+
+function isSupportedAudioCodec(
+  codec: string | null,
+  config: AudioDecoderConfig | null,
+  format: Mp4OutputFormat,
+): codec is SupportedAudioCodec {
+  return codec !== null &&
+    Object.hasOwn(AUDIO_CODEC_PATTERNS, codec) &&
+    format.getSupportedAudioCodecs().includes(codec as SupportedAudioCodec) &&
+    !!config &&
+    AUDIO_CODEC_PATTERNS[codec as SupportedAudioCodec].test(config.codec);
+}
+
 export interface RemuxOptions {
   fetcher: ResourceFetch;
   output: SeekableOutput;
@@ -13,7 +55,7 @@ export interface RemuxOptions {
   onProgress?: (progress: RemuxProgress) => void;
 }
 
-/** Copies the selected clear HLS packets; never invokes a decoder, encoder, or conversion fallback. */
+/** Copies the selected clear HLS or DASH packets; never invokes a decoder, encoder, or conversion fallback. */
 export async function remuxToMp4(plan: DownloadPlan, options: RemuxOptions): Promise<RemuxResult> {
   const { output: disk, signal, onProgress, fetcher } = options;
   let muxer: Output | undefined;
@@ -26,26 +68,37 @@ export async function remuxToMp4(plan: DownloadPlan, options: RemuxOptions): Pro
   const check = () => sources.check();
   try {
     check();
-    const requireAudio = Boolean(plan.selection.audioUrl);
-    const videoInput = sources.open(plan.selection.videoUrl);
-    const audioInput = plan.selection.audioUrl && plan.selection.audioUrl !== plan.selection.videoUrl ? sources.open(plan.selection.audioUrl) : videoInput;
+    const videoTrack = plan.tracks?.video ?? { url: plan.selection.videoUrl, format: 'hls' as const };
+    const audioTrack = plan.tracks
+      ? plan.tracks.audio
+      : (plan.selection.audioUrl && plan.selection.audioUrl !== plan.selection.videoUrl
+        ? { url: plan.selection.audioUrl, format: 'hls' as const }
+        : undefined);
+    const videoInput = sources.open(videoTrack.url, undefined, videoTrack.format);
+    const audioInput = audioTrack && (audioTrack.url !== videoTrack.url || audioTrack.format !== videoTrack.format)
+      ? sources.open(audioTrack.url, undefined, audioTrack.format)
+      : videoInput;
     const video = await videoInput.getPrimaryVideoTrack();
     const audio = await audioInput.getPrimaryAudioTrack();
     check();
-    if (!video || (requireAudio && !audio)) throw new Error('Required video or audio track is missing');
+    if (!video || ((audioTrack || plan.selection.audioUrl) && !audio)) throw new Error('Required video or audio track is missing');
     const [videoCodec, videoConfig] = await Promise.all([video.getCodec(), video.getDecoderConfig()]);
+    let moviePatch: { data: Uint8Array; position: number } | undefined;
+    const format = new Mp4OutputFormat({ fastStart: false, onMoov(data, position) {
+      if (normalizeMovieTiming(data)) moviePatch = { data, position };
+    } });
     // MPEG-TS uses Annex B AVC and ADTS AAC (no description). The MP4 muxer validates
     // their priming packets and derives AVCC/AudioSpecificConfig without re-encoding.
-    if (videoCodec !== 'avc' || !videoConfig || !/^avc[13]\./.test(videoConfig.codec))
+    if (!videoConfig || !isSupportedVideoCodec(videoCodec, videoConfig, format))
       throw new Error('Unsupported video/audio codec or decoder configuration');
     const width = await video.getCodedWidth(); const height = await video.getCodedHeight();
     if (plan.selection.width !== undefined && width !== plan.selection.width || plan.selection.height !== undefined && height !== plan.selection.height)
       throw new Error('Selected video dimensions do not match the media');
     if (!width || !height) throw new Error('Invalid video/audio configuration');
-    let audioMeta: { codec: 'aac'; config: NonNullable<Awaited<ReturnType<NonNullable<typeof audio>['getDecoderConfig']>>> } | undefined;
+    let audioMeta: { codec: SupportedAudioCodec; config: NonNullable<Awaited<ReturnType<NonNullable<typeof audio>['getDecoderConfig']>>> } | undefined;
     if (audio) {
       const [audioCodec, audioConfig] = await Promise.all([audio.getCodec(), audio.getDecoderConfig()]);
-      if (audioCodec !== 'aac' || !audioConfig || !/^mp4a\.40\./.test(audioConfig.codec))
+      if (!audioConfig || !isSupportedAudioCodec(audioCodec, audioConfig, format))
         throw new Error('Unsupported video/audio codec or decoder configuration');
       if (!audioConfig.numberOfChannels || !audioConfig.sampleRate) throw new Error('Invalid video/audio configuration');
       audioMeta = { codec: audioCodec, config: audioConfig };
@@ -53,10 +106,7 @@ export async function remuxToMp4(plan: DownloadPlan, options: RemuxOptions): Pro
     const videoLead = await prepareSegmentValidation(plan, sources, video, audio ?? undefined);
     const videoSource = new EncodedVideoPacketSource(videoCodec);
     const audioSource = audioMeta ? new EncodedAudioPacketSource(audioMeta.codec) : undefined;
-    let moviePatch: { data: Uint8Array; position: number } | undefined;
-    muxer = new Output({ format: new Mp4OutputFormat({ fastStart: false, onMoov(data, position) {
-      if (normalizeMovieTiming(data)) moviePatch = { data, position };
-    } }), target: new StreamTarget(new WritableStream({
+    muxer = new Output({ format, target: new StreamTarget(new WritableStream({
       async write(chunk) {
         check(); await disk.write(chunk.data, chunk.position); check();
         outputBytes = Math.max(outputBytes, chunk.position + chunk.data.byteLength);

@@ -58,7 +58,8 @@ function validateState(value: unknown, restoring: boolean): DownloadState {
     }
     if (isTerminalPhase(job.phase)) continue;
     if (job.phase === 'queued') queued++; else active++;
-    const key = JSON.stringify([job.selection.sourceUrl, job.selection.videoUrl, job.selection.audioUrl ?? null]);
+    const key = JSON.stringify([job.selection.sourceUrl, job.selection.videoUrl, job.selection.audioUrl ?? null,
+      ...(job.selection.protocol === 'dash' ? ['dash', job.selection.requestedVariantId ?? null] : [])]);
     if (selections.has(key)) throw new Error('Duplicate download source selection');
     selections.add(key);
   }

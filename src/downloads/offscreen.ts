@@ -2,6 +2,7 @@ import { createDownloadTransport } from './transport.ts';
 import { resolveDownloadPlan } from './plan.ts';
 import { OPFS_NAMESPACE } from './host-protocol.ts';
 import type { HostStatus } from './host-protocol.ts';
+import { downloadOutputs } from './model.ts';
 import type { DownloadFailureStage, DownloadJob } from './model.ts';
 import { watchWorker } from './worker-watchdog.ts';
 import { checkStorageBudget } from './storage.ts';
@@ -15,6 +16,7 @@ interface Session {
 }
 let session:Session|undefined;
 const directory=async()=> (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_NAMESPACE,{create:true});
+const tempFilePattern=new RegExp(`^[a-zA-Z0-9_-]+\\.(?:${downloadOutputs.join('|')})$`);
 const notify=()=>chrome.runtime.sendMessage({target:'download-coordinator',action:'changed'});
 let recoveryTimer:ReturnType<typeof setTimeout>|undefined,recoveryAt=0;
 function scheduleRecovery(delayMs:number) {
@@ -57,7 +59,7 @@ async function workerRun(s:Session,plan:Awaited<ReturnType<typeof resolveDownloa
    }
    if(data.type==='complete'){
     if(!Number.isSafeInteger(data.result?.bytes)||data.result.bytes<=0){finish(Error('download-output-invalid'));return;}
-    s.status.progress={...s.status.progress,phase:'finalizing',inputBytes:s.status.progress?.inputBytes??0,outputBytes:data.result.bytes,duration:data.result.duration};
+    s.status.progress={...s.status.progress,phase:'finalizing',inputBytes:s.status.progress?.inputBytes??0,outputBytes:data.result.bytes,...(typeof data.result.duration==='number'&&Number.isFinite(data.result.duration)?{duration:data.result.duration}:{})};
     finish();return;
    }
    if(data.type==='failed'){finish(Error(safeFailureCode(data.error) ?? (s.job.selection.direct?'download-direct-failed':'download-remux-failed')));return;}
@@ -119,7 +121,7 @@ async function command(m:Record<string,unknown>) {
  }
  if(m.action==='sweep'){
   const retain=new Set(m.retained as string[]);if(session?.job.tempFile)retain.add(session.job.tempFile);
-  const dir=await directory();for await(const [name] of (dir as unknown as {entries():AsyncIterableIterator<[string,FileSystemHandle]>}).entries())if(/^[a-zA-Z0-9_-]+\.mp4$/.test(name)&&!retain.has(name))await dir.removeEntry(name);return;
+  const dir=await directory();for await(const [name] of (dir as unknown as {entries():AsyncIterableIterator<[string,FileSystemHandle]>}).entries())if(tempFilePattern.test(name)&&!retain.has(name))await dir.removeEntry(name);return;
  }
  if(m.action==='release'){
   const job=m.job as DownloadJob;if(session?.job.id===job.id){await stop(session);session.changed.dispose();await session.transport.dispose();if(session.status.objectUrl)URL.revokeObjectURL(session.status.objectUrl);session=undefined;}

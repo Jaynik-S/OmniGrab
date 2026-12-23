@@ -1,6 +1,7 @@
 import { clearPreviews } from './previews.ts';
-import { renderSnapshot } from './view.ts';
+import { renderDownloads, renderSnapshot } from './view.ts';
 import type { SnapshotResponse } from './view.ts';
+import type { DownloadViewOptions } from './download-view.ts';
 import type { DownloadJob, DownloadStartRequest } from '../downloads/model.ts';
 import type { ClearHistoryOutcome, JobOutcome, ShowOutcome } from '../downloads/coordinator.ts';
 
@@ -16,9 +17,10 @@ let jobs: DownloadJob[] = [];
 let intentStorage: Storage | undefined;
 try { intentStorage = globalThis.localStorage; } catch { /* The current popup still retains intent IDs. */ }
 
-function render() {
-  renderSnapshot(results, snapshot, url => void copy(url), {
+function downloadOptions(): DownloadViewOptions {
+  return {
     jobs, intentStorage,
+    redraw: () => renderDownloadState(),
     start: request => control({ type: 'download-start', request }),
     cancel: jobId => control({ type: 'download-cancel', jobId }),
     retry: (jobId, requestId) => control({ type: 'download-retry', jobId, requestId }),
@@ -28,7 +30,7 @@ function render() {
       if (outcome.ok) {
         jobs = outcome.jobs;
         jobsRevision++;
-        render();
+        renderDownloadState();
       }
       return outcome;
     },
@@ -37,7 +39,13 @@ function render() {
       if (!outcome || typeof outcome.ok !== 'boolean') throw new Error('Invalid download show response');
       return outcome;
     },
-  });
+  };
+}
+function render() {
+  renderSnapshot(results, snapshot, url => void copy(url), downloadOptions());
+}
+function renderDownloadState() {
+  renderDownloads(results, snapshot.tab, downloadOptions());
 }
 async function control(message: { type: 'download-start'; request: DownloadStartRequest } |
     { type: 'download-cancel'; jobId: string } | { type: 'download-retry'; jobId: string; requestId: string }): Promise<JobOutcome> {
@@ -58,7 +66,7 @@ async function refreshJobs() {
     const response = await chrome.runtime.sendMessage({ type: 'download-snapshot' }) as
       { ok: boolean; jobs: DownloadJob[]; error?: { code: string; message: string } };
     if (!response || !Array.isArray(response.jobs)) throw new Error('Invalid download snapshot');
-    if (current === jobsRevision) { jobs = response.jobs; render(); }
+    if (current === jobsRevision) { jobs = response.jobs; renderDownloadState(); }
     if (response.error) setStatus(`${response.error.code}: ${response.error.message}`);
   } catch { setStatus('Could not read downloads. Reopen the popup to check the current jobs.'); }
 }
@@ -123,7 +131,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (value?.version === 1 && Array.isArray(value.jobs)) {
       jobsRevision++;
       jobs = value.jobs;
-      render();
+      renderDownloadState();
     } else setStatus('Download metadata is unavailable. Reopen the popup to check recovery.');
     return;
   }

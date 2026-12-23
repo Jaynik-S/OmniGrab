@@ -1,5 +1,6 @@
 import { parseDownloadHls } from './hls-plan.ts';
 import type { DownloadPlan, ResourceFetch, ResourceGrant } from './model.ts';
+import { httpUrl } from './validation.ts';
 
 const CACHE_LIMIT = 32 * 1024 * 1024;
 const MAX_READ = 64 * 1024 * 1024;
@@ -56,11 +57,15 @@ export class RemuxReadCache {
     this.plan = plan; this.fetcher = fetcher; this.signal = signal; this.onBytes = onBytes;
     this.window = options.readWindowBytes ?? 4 * 1024 * 1024; this.prefetch = options.prefetch ?? true;
     if (!Number.isSafeInteger(this.window) || this.window < 1 || this.window > CACHE_LIMIT) throw new Error('Invalid media read window');
-    for (const url of new Set([plan.selection.videoUrl, plan.selection.audioUrl])) {
+    const hlsUrls = plan.tracks
+      ? new Set([plan.tracks.video, plan.tracks.audio].filter(t => t?.format === 'hls').map(t => t!.url))
+      : new Set([plan.selection.videoUrl, plan.selection.audioUrl]);
+    for (const url of hlsUrls) {
       const manifest = plan.manifests.find(entry => entry.url === url);
       if (!manifest) continue;
       // Only actual selected media playlists define speculative order. Extra grants confer no intent.
-      const selected = parseDownloadHls(manifest.text, manifest.url, manifest.url).resources;
+      const baseUrl = httpUrl(manifest.url) ? manifest.url : plan.selection.sourceUrl;
+      const selected = parseDownloadHls(manifest.text, baseUrl, baseUrl).resources;
       this.lanes.push(selected.filter(grant => plan.resources.some(allowed => allowed.url === grant.url &&
         (!allowed.range || !!grant.range && grant.range.start >= allowed.range.start && grant.range.end <= allowed.range.end))));
     }
