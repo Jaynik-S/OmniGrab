@@ -50,8 +50,8 @@ For HLS and DASH, track configurations must be compatible with MP4, and your med
 **Prerequisites:** [Node.js 24+](https://nodejs.org/) with npm, and Chrome 120 or later.
 
 ```sh
-git clone https://github.com/Jaynik-S/OmniGrap.git
-cd OmniGrap
+git clone https://github.com/Jaynik-S/OmniGrab.git
+cd OmniGrab
 npm ci
 npm run build
 ```
