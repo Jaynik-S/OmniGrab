@@ -1,7 +1,7 @@
 import { normalizeUrl } from '../core/identity.ts';
 import type { MediaItem, TabState } from '../core/model.ts';
 import type { PreviewCapture, PreviewRequest } from '../content/preview.ts';
-import { stylize } from './dusk.ts';
+import { stylize, stylizeCanvas } from './dusk.ts';
 
 function matchingBlobs(tab: TabState, item: MediaItem): MediaItem[] {
   const blobs = Object.values(tab.media).filter(m =>
@@ -105,7 +105,10 @@ function cropBitmap(source: CanvasImageSource, width: number, height: number): s
   const scale = Math.max(canvas.width / width, canvas.height / height);
   const w = width * scale, h = height * scale;
   context.drawImage(source, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
-  return canvas.toDataURL('image/jpeg', 0.9);
+  try {
+    stylizeCanvas(context, canvas.width, canvas.height);
+  } catch { /* Fall back to unstylized JPEG if readback or stylize fails. */ }
+  return canvas.toDataURL('image/jpeg', 0.85);
 }
 
 async function fetchPoster(rawUrl: string): Promise<string | undefined> {
@@ -125,8 +128,7 @@ async function fetchPoster(rawUrl: string): Promise<string | undefined> {
     if (typeof createImageBitmap === 'function') {
       const bitmap = await createImageBitmap(blob);
       try {
-        const data = cropBitmap(bitmap, bitmap.width, bitmap.height);
-        return data ? await stylize(data).catch(() => data) : undefined;
+        return cropBitmap(bitmap, bitmap.width, bitmap.height);
       } finally { bitmap.close(); }
     }
     const objectUrl = URL.createObjectURL(blob);
@@ -134,8 +136,7 @@ async function fetchPoster(rawUrl: string): Promise<string | undefined> {
       const image = new Image();
       image.src = objectUrl;
       await image.decode();
-      const data = cropBitmap(image, image.naturalWidth, image.naturalHeight);
-      return data ? await stylize(data).catch(() => data) : undefined;
+      return cropBitmap(image, image.naturalWidth, image.naturalHeight);
     } finally { URL.revokeObjectURL(objectUrl); }
   } catch { /* Unavailable poster falls back to local artwork. */ }
   finally { clearTimeout(timer); }

@@ -2,7 +2,7 @@
 
 The later [playback investigation](PLAYBACK_TIMING.md) covers timing defects these tests missed. Identical encoded stream hashes can coexist with different MP4 presentation timing.
 
-OmniGrab reproduced the reported failure in Chromium, then saved and decoded the same generated input after two fixes. The [compact results](rea-evidence/download-parity.json) record baseline outcomes, the reference build, measured durations, encoded track hashes and regression checks. See the [earlier detection study](ENGINE_REASSESSMENT.md) for discovery coverage.
+OmniGrab reproduced the reported failure in Chromium, then saved and decoded the same generated input after two fixes. The raw compact results JSON (archived outside the repository and gitignored under `docs/rea-evidence/`) recorded baseline outcomes, the reference build, measured durations, encoded track hashes and regression checks. See the [earlier detection study](ENGINE_REASSESSMENT.md) for discovery coverage.
 
 ## Why the confirmed video failed
 

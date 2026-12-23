@@ -117,7 +117,7 @@ export function collectResources(entries: Iterable<ResourceEntry>, pageUrl: stri
 
 export interface MediaObserverOptions {
   delay?: number;
-  /** Visible-document discovery interval for roots attached without a DOM mutation. */
+  /** Opt-in visible-document discovery interval (ms) for roots attached without a DOM mutation; disabled by default. */
   sweepInterval?: number;
   /** Invoked after full-document scans whenever previously tracked media elements detach. */
   onElements?: (activeElementIds: string[]) => void;
@@ -228,9 +228,11 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
   emit(scan(document, document, pageUrl, watch), true);
   const visible = () => document.visibilityState !== 'hidden';
   // attachShadow on an already connected host is invisible to document MutationObserver.
-  const sweep = setInterval(() => {
-    if (visible()) schedule(document);
-  }, Math.max(20, options.sweepInterval ?? 2_000));
+  const sweep = options.sweepInterval && options.sweepInterval > 0
+    ? setInterval(() => {
+      if (visible()) schedule(document);
+    }, Math.max(20, options.sweepInterval))
+    : undefined;
   const onVisibility = () => { if (visible()) schedule(document); };
   document.addEventListener('visibilitychange', onVisibility);
   return {
@@ -244,7 +246,7 @@ export function observeMedia(document: Document, pageUrl: string, report: (batch
     disconnect() {
       stopped = true;
       if (timer !== undefined) clearTimeout(timer);
-      clearInterval(sweep);
+      if (sweep !== undefined) clearInterval(sweep);
       document.removeEventListener('visibilitychange', onVisibility);
       observer?.disconnect();
       for (const root of observed) for (const event of events) root.removeEventListener(event, onEvent, true);

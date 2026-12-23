@@ -76,3 +76,62 @@ test('Dusk preserves light and dark edges and applies repeatable grain', () => {
   assert.ok(pixels[4] < pixels[0]);
   assert.equal(pixels[7], 255);
 });
+
+test('Dusk darkens 2D horizontal and vertical edges, preserves hue and alpha, and handles 192x144 tiles', () => {
+  // 3x3 grid: dark background with a bright pixel at (2, 1) and (1, 2)
+  // (0, 0) has no bright cardinal neighbors; (1, 1) has bright neighbors right and below.
+  const grid = new Uint8ClampedArray(3 * 3 * 4);
+  for (let i = 0; i < 9; i++) {
+    grid[i * 4] = 20;
+    grid[i * 4 + 1] = 20;
+    grid[i * 4 + 2] = 20;
+    grid[i * 4 + 3] = 100 + i * 10;
+  }
+  // Horizontal bright neighbor at (2, 1) -> index 5
+  grid[5 * 4] = 250; grid[5 * 4 + 1] = 250; grid[5 * 4 + 2] = 250;
+  // Vertical bright neighbor at (1, 2) -> index 7
+  grid[7 * 4] = 250; grid[7 * 4 + 1] = 250; grid[7 * 4 + 2] = 250;
+  // Also test vertical-only edge at (2, 0) -> index 2 (above bright pixel at (2, 1))
+  illustrate(grid, 3);
+  // (1, 1) (index 4) and (2, 0) (index 2) are darkened relative to interior dark pixel (0, 0) (index 0)
+  assert.ok(grid[4 * 4] < grid[0]);
+  assert.ok(grid[2 * 4] < grid[0]);
+  // Alpha channel is untouched for every pixel
+  for (let i = 0; i < 9; i++) {
+    assert.equal(grid[i * 4 + 3], 100 + i * 10);
+  }
+
+  // Hue preservation on saturated red, green, and blue pixels
+  const hues = new Uint8ClampedArray([
+    220, 40, 40, 200,
+    40, 200, 40, 128,
+    40, 60, 220, 0,
+  ]);
+  illustrate(hues, 3);
+  assert.ok(hues[0] > hues[1] && hues[0] > hues[2]);
+  assert.ok(hues[5] > hues[4] && hues[5] > hues[6]);
+  assert.ok(hues[10] > hues[8] && hues[10] > hues[9]);
+  assert.equal(hues[3], 200);
+  assert.equal(hues[7], 128);
+  assert.equal(hues[11], 0);
+
+  // Edge cases: non-positive width or short buffer should return safely without throwing
+  const tiny = new Uint8ClampedArray([10, 20, 30, 40]);
+  illustrate(tiny, 0);
+  illustrate(tiny, -4);
+  assert.deepEqual(tiny, new Uint8ClampedArray([10, 20, 30, 40]));
+  illustrate(new Uint8ClampedArray(2), 1);
+
+  // Full 192x144 tile completes cleanly without mutating alpha
+  const tile = new Uint8ClampedArray(192 * 144 * 4);
+  for (let i = 0; i < 192 * 144; i++) {
+    tile[i * 4] = (i * 13) & 255;
+    tile[i * 4 + 1] = (i * 29) & 255;
+    tile[i * 4 + 2] = (i * 53) & 255;
+    tile[i * 4 + 3] = (i * 7) & 255;
+  }
+  illustrate(tile, 192);
+  for (let i = 0; i < 192 * 144; i++) {
+    assert.equal(tile[i * 4 + 3], (i * 7) & 255);
+  }
+});
