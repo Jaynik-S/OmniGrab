@@ -140,7 +140,7 @@ test('clear-DASH SegmentTemplate with duration, timescale, and $Number$ plans an
   const output = new MemoryOutput();
   const result = await remuxToMp4(plan, { fetcher, output, signal: new AbortController().signal });
   assert.equal(result.video.height, 1080);
-  assert.equal(result.audio.codec, 'aac');
+  assert.equal(result.audio?.codec, 'aac');
   assert.ok(output.closed && output.flushed);
   verifyMp4(output.bytes, 'template-number', 1080);
 });
@@ -187,7 +187,7 @@ test('clear-DASH SegmentTemplate with SegmentTimeline, $Time$, and repeat counts
   const output = new MemoryOutput();
   const result = await remuxToMp4(plan, { fetcher, output, signal: new AbortController().signal });
   assert.equal(result.video.height, 1080);
-  assert.equal(result.audio.codec, 'aac');
+  assert.equal(result.audio?.codec, 'aac');
   verifyMp4(output.bytes, 'template-timeline', 1080);
 });
 
@@ -230,7 +230,7 @@ test('clear-DASH SegmentList with Initialization and SegmentURL plans and remuxe
   const output = new MemoryOutput();
   const result = await remuxToMp4(plan, { fetcher, output, signal: new AbortController().signal });
   assert.equal(result.video.height, 720);
-  assert.equal(result.audio.codec, 'aac');
+  assert.equal(result.audio?.codec, 'aac');
   verifyMp4(output.bytes, 'segment-list', 720);
 });
 
@@ -279,7 +279,7 @@ test('clear-DASH SegmentBase single-file MP4 video and single-file MP4 audio pla
   const result = await remuxToMp4(plan, { fetcher, output, signal: new AbortController().signal });
   assert.equal(result.video.width, 640);
   assert.equal(result.video.height, 360);
-  assert.equal(result.audio.codec, 'aac');
+  assert.equal(result.audio?.codec, 'aac');
   verifyMp4(output.bytes, 'segment-base', 360);
 });
 

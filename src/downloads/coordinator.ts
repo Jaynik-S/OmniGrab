@@ -7,6 +7,7 @@ export type JobOutcome = { ok: true; job: DownloadJob } | { ok: false; error: { 
 export type ClearHistoryOutcome =
   | { ok: true; jobs: DownloadJob[]; clearedIds: string[]; clearedRequestIds: string[] }
   | { ok: false; error: { code: string; message: string }; jobs?: DownloadJob[] };
+export type ShowOutcome = { ok: true } | { ok: false; error: { code: string; message: string } };
 export interface BrowserTransfer { id: number; url: string; state: 'in_progress' | 'complete' | 'interrupted'; }
 export interface CoordinatorDependencies {
  store: DownloadStore; select(request: DownloadStartRequest): Promise<DownloadSelection>;
@@ -15,7 +16,7 @@ export interface CoordinatorDependencies {
  /** Offscreen wake survives service-worker suspension; zero cancels the pending wake. */
  scheduleRecovery?(delayMs: number): void | Promise<void>;
  attach(attachment: DownloadAttachment): Promise<void>; detach(job: DownloadJob): Promise<boolean>;
- browser: { save(job: DownloadJob): Promise<number>; search(job: DownloadJob): Promise<BrowserTransfer[]>; cancel(id: number): Promise<void> };
+ browser: { save(job: DownloadJob): Promise<number>; search(job: DownloadJob): Promise<BrowserTransfer[]>; cancel(id: number): Promise<void>; show?(id: number): Promise<boolean> | boolean };
  uuid?: () => string; capability?: () => string; now?: () => number;
 }
 export function trustedPopup(sender: chrome.runtime.MessageSender, runtimeId: string, popupUrl: string): boolean {
@@ -249,5 +250,19 @@ export function createDownloadCoordinator(d: CoordinatorDependencies) {
    }
   });
  }
- return {start,cancel,retry,clearHistory,reconcile,async snapshot(){return reconcile();}};
+ async function show(id: string): Promise<ShowOutcome> {
+  const job = await readJob(id);
+  if (!job) return { ok: false, error: { code: 'download-job-missing', message: 'Download record was not found.' } };
+  if (job.phase !== 'complete' || job.browserDownloadId === undefined || typeof d.browser.show !== 'function') {
+   return { ok: false, error: { code: 'download-show-unavailable', message: 'Only completed downloads can be opened in the folder.' } };
+  }
+  try {
+   const shown = await d.browser.show(job.browserDownloadId);
+   if (shown) return { ok: true };
+   return { ok: false, error: { code: 'download-file-unavailable', message: 'The saved file is no longer available in Chrome downloads.' } };
+  } catch {
+   return { ok: false, error: { code: 'download-show-failed', message: 'Could not open the downloaded file in its folder.' } };
+  }
+ }
+ return {start,cancel,retry,clearHistory,show,reconcile,async snapshot(){return reconcile();}};
 }

@@ -3,6 +3,7 @@ import { audioOnly, directOutput } from '../core/classify.ts';
 import type { MediaItem, TabState, Variant } from '../core/model.ts';
 import { downloadView } from './download-view.ts';
 import type { DownloadViewOptions } from './download-view.ts';
+import { formatBitrate, formatBytes, formatDuration } from './format.ts';
 export interface SnapshotResponse { tab?: TabState; revision: number; error?: string; }
 
 function node(document: Document, tag: string, text?: string, className?: string): HTMLElement {
@@ -12,20 +13,11 @@ function node(document: Document, tag: string, text?: string, className?: string
   return element;
 }
 
-function durationText(seconds: number): string | undefined {
-  if (!Number.isFinite(seconds) || seconds < 0) return;
-  const total = Math.round(seconds);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor(total % 3600 / 60);
-  const remaining = String(total % 60).padStart(2, '0');
-  return hours ? `${hours}:${String(minutes).padStart(2, '0')}:${remaining}` : `${minutes}:${remaining}`;
-}
-
 function metadata(item: MediaItem): string {
   return [
     item.width && item.height ? `${item.width} × ${item.height}` : undefined,
-    item.duration !== undefined ? durationText(item.duration) : undefined,
-    item.type === 'direct' && item.bytes !== undefined ? `${item.bytes.toLocaleString()} bytes` : undefined,
+    item.duration !== undefined ? formatDuration(item.duration) : undefined,
+    item.type === 'direct' && item.bytes !== undefined ? formatBytes(item.bytes) : undefined,
     item.live === true ? 'Live' : item.live === false ? 'VOD' : undefined,
     item.protected ? 'Protection signaled' : undefined,
   ].filter(Boolean).join(' · ');
@@ -37,7 +29,7 @@ function confirmedRemote(item: MediaItem): boolean {
 
 function variantText(variant: Variant): string {
   return [variant.kind, variant.width && variant.height ? `${variant.width} × ${variant.height}` : variant.height ? `${variant.height}p` : undefined,
-    variant.bandwidth ? `${variant.bandwidth.toLocaleString()} bit/s` : undefined, variant.codecs, variant.language,
+    variant.bandwidth ? formatBitrate(variant.bandwidth) : undefined, variant.codecs, variant.language,
     variant.url ?? variant.representationId ?? variant.id].filter(Boolean).join(' · ');
 }
 
@@ -63,10 +55,10 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
     let host = '';
     try { host = new URL(tab?.url || item.url).hostname.replace(/^www\./, ''); } catch { /* No page host. */ }
     const format = hasDownload ? outputLabel : protocol;
-    const duration = item.live ? 'Live' : item.duration !== undefined ? durationText(item.duration) : undefined;
+    const duration = item.live ? 'Live' : item.duration !== undefined ? formatDuration(item.duration) : undefined;
     description.append(node(document, 'p', [host, duration, format].filter(Boolean).join(' · '), 'media-metadata'));
   } else if (hasDownload) {
-    const duration = item.live ? 'Live' : item.duration !== undefined ? durationText(item.duration) : undefined;
+    const duration = item.live ? 'Live' : item.duration !== undefined ? formatDuration(item.duration) : undefined;
     description.append(node(document, 'p', [duration, outputLabel].filter(Boolean).join(' · '), 'media-metadata'));
   } else {
     description.append(node(document, 'p', `${protocol} · ${item.status}`, 'media-metadata'));
@@ -86,7 +78,7 @@ function renderItem(document: Document, item: MediaItem, tab: TabState | undefin
   }
   source.append(node(document, 'p', `Source protocol: ${protocol}`, 'muted'));
   if (item.mime) source.append(node(document, 'p', `Response MIME: ${item.mime}`, 'muted'));
-  if (item.bytes !== undefined) source.append(node(document, 'p', `Observed response bytes: ${item.bytes.toLocaleString()}`, 'muted'));
+  if (item.bytes !== undefined) source.append(node(document, 'p', `Observed response bytes: ${formatBytes(item.bytes)}`, 'muted'));
   const copyButton = node(document, 'button', 'Copy URL') as HTMLButtonElement;
   copyButton.type = 'button';
   copyButton.setAttribute('aria-label', `Copy URL for ${item.type} source`);

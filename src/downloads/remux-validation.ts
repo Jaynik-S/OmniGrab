@@ -52,10 +52,10 @@ function* segments(plan: DownloadPlan): Generator<SegmentDescriptor> {
   }
 }
 
-async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTrack, audio: InputAudioTrack) {
+async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTrack, audio?: InputAudioTrack) {
   const expectedVideo = signature({ codec: await video.getCodec(), width: await video.getCodedWidth(),
     height: await video.getCodedHeight(), config: await video.getDecoderConfig() });
-  const expectedAudio = signature({ codec: await audio.getCodec(), config: await audio.getDecoderConfig() });
+  const expectedAudio = audio ? signature({ codec: await audio.getCodec(), config: await audio.getDecoderConfig() }) : undefined;
   return async (segment: SegmentDescriptor): Promise<void> => {
     sources.check();
     const probe = sources.open(segment.playlistUrl, segment.text);
@@ -68,8 +68,12 @@ async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTr
       }
       if (segment.audio) {
         const actual = await probe.getPrimaryAudioTrack();
-        if (!actual || signature({ codec: await actual.getCodec(), config: await actual.getDecoderConfig() }) !== expectedAudio)
+        if (expectedAudio !== undefined) {
+          if (!actual || signature({ codec: await actual.getCodec(), config: await actual.getDecoderConfig() }) !== expectedAudio)
+            throw new Error('Audio decoder configuration changes between HLS segments');
+        } else if (actual) {
           throw new Error('Audio decoder configuration changes between HLS segments');
+        }
       }
       sources.check();
     } finally { sources.release(probe); }
@@ -78,14 +82,14 @@ async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTr
 
 /** Public segmented getters only expose the first track. Probe each segment's actual track separately. */
 export async function validateSegmentConfigurations(plan: DownloadPlan, sources: RemuxSourceAdapter,
-  video: InputVideoTrack, audio: InputAudioTrack): Promise<void> {
+  video: InputVideoTrack, audio?: InputAudioTrack): Promise<void> {
   const validate = await segmentValidator(sources, video, audio);
   for (const segment of segments(plan)) await validate(segment);
 }
 
 /** Gate unambiguous child URLs; a URL-only source callback cannot distinguish reused ranges or MAP identities. */
 export async function prepareSegmentValidation(plan: DownloadPlan, sources: RemuxSourceAdapter,
-  video: InputVideoTrack, audio: InputAudioTrack): Promise<number> {
+  video: InputVideoTrack, audio?: InputAudioTrack): Promise<number> {
   const descriptors = [...segments(plan)];
   if (!descriptors.length) return 0;
   const first = descriptors.find(segment => segment.video);

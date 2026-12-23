@@ -19,7 +19,7 @@ for (const [name, external] of [['mux720', false], ['ts720', false], ['video1080
     const result = await remuxToMp4(fixturePlan(name, external), { fetcher: fixtureFetch, output,
       signal: new AbortController().signal, onProgress: p => progress.push(p) });
     assert.equal(result.video.height, external ? 1080 : 720);
-    assert.equal(result.audio.codec, 'aac');
+    assert.equal(result.audio?.codec, 'aac');
     assert.ok(output.closed && output.flushed);
     assert.equal(result.bytes, output.bytes.length);
     assert.ok(progress.at(-1)!.inputBytes > 1000);
@@ -36,13 +36,39 @@ for (const [name, external] of [['mux720', false], ['ts720', false], ['video1080
   });
 }
 
-test('selected dimensions and mandatory audio reject before success and close the writer', async () => {
-  for (const name of ['mux720', 'silent720']) {
-    const plan = fixturePlan(name); if (name === 'mux720') plan.selection.height = 1080;
-    const output = new MemoryOutput();
-    await assert.rejects(remuxToMp4(plan, { fetcher: fixtureFetch, output, signal: new AbortController().signal }), /dimensions|audio/i);
-    assert.ok(output.closed);
-  }
+test('packet remux supports silent video-only HLS VOD with independent decode', async () => {
+  const output = new MemoryOutput();
+  const result = await remuxToMp4(fixturePlan('silent720'), { fetcher: fixtureFetch, output, signal: new AbortController().signal });
+  assert.equal(result.video.height, 720);
+  assert.equal(result.audio, undefined);
+  assert.ok(output.closed && output.flushed);
+  assert.equal(result.bytes, output.bytes.length);
+  const path = resolve(scratch, 'silent720-output.mp4'); writeFileSync(path, output.bytes);
+  const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', path], { encoding: 'utf8' }));
+  assert.deepEqual(probe.streams.map((s: {codec_name: string}) => s.codec_name), ['h264']);
+  assert.equal(probe.streams[0].height, 720);
+  assert.ok(Number(probe.format.duration) >= 1.19);
+  execFileSync('ffmpeg', ['-v', 'error', '-xerror', '-i', path, '-f', 'null', '-'], { stdio: 'pipe' });
+  const frameHashes = (input: string) => execFileSync('ffmpeg', ['-v', 'error', '-i', input, '-map', '0:v:0', '-f', 'framemd5', '-'], { encoding: 'utf8' })
+    .split('\n').filter(line => line && !line.startsWith('#')).map(line => line.split(',').at(-1)!.trim());
+  assert.deepEqual(frameHashes(path), frameHashes(resolve(scratch, 'silent720', 'list.m3u8')), 'decoded pixels and frame order must survive silent packet remux');
+});
+
+test('selected dimensions and missing explicit companion audio reject before success and close the writer', async () => {
+  const wrongDimensions = fixturePlan('mux720');
+  wrongDimensions.selection.height = 1080;
+  const dimOutput = new MemoryOutput();
+  await assert.rejects(remuxToMp4(wrongDimensions, { fetcher: fixtureFetch, output: dimOutput, signal: new AbortController().signal }), /dimensions/i);
+  assert.ok(dimOutput.closed);
+
+  const missingAudio = fixturePlan('video1080');
+  const silent = fixturePlan('silent720');
+  missingAudio.selection.audioUrl = silent.selection.videoUrl;
+  missingAudio.manifests.push(...silent.manifests);
+  missingAudio.resources.push(...silent.resources);
+  const audioOutput = new MemoryOutput();
+  await assert.rejects(remuxToMp4(missingAudio, { fetcher: fixtureFetch, output: audioOutput, signal: new AbortController().signal }), /audio/i);
+  assert.ok(audioOutput.closed);
 });
 
 for (const kind of ['video', 'audio', 'ts-video'] as const) {
@@ -539,7 +565,7 @@ for (const spec of [
     const output = new MemoryOutput();
     const result = await remuxToMp4(plan, { fetcher: fixtureFetch, output, signal: new AbortController().signal });
     assert.equal(result.video.codec, spec.expectedResult.video);
-    assert.equal(result.audio.codec, spec.expectedResult.audio);
+    assert.equal(result.audio?.codec, spec.expectedResult.audio);
     assert.equal(result.video.width, 320);
     assert.equal(result.video.height, 240);
     assert.ok(output.closed && output.flushed);

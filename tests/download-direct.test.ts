@@ -217,3 +217,32 @@ test('copies direct WebM and audio files with native extensions while rejecting 
     assert.equal(out.closed, true);
   }
 });
+
+test('copyDirectMp4 reports estimatedMediaBytes during 200 OK streaming when Content-Length is returned', async () => {
+  mkdirSync(scratch, { recursive: true });
+  const file = join(scratch, 'direct-progress.mp4');
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=12:duration=1',
+    '-c:v', 'libx264', '-threads', '1', '-movflags', 'faststart', file]);
+  const data = readFileSync(file);
+  const split = Math.floor(data.length / 2);
+  const selection = selectDownload(detected({ bytes: undefined }), request);
+  assert.equal(selection.direct?.bytes, undefined);
+  const output = new MemoryOutput();
+  const updates: Array<{ phase: string; outputBytes: number; estimatedMediaBytes?: number }> = [];
+  const result = await copyDirectMp4({ selection, resources: [{ url }], manifests: [] }, {
+    output,
+    signal: new AbortController().signal,
+    fetcher: async () => new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(data.subarray(0, split));
+        controller.enqueue(data.subarray(split));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'Content-Length': String(data.length) } }),
+    onProgress: p => updates.push({ phase: p.phase, outputBytes: p.outputBytes, estimatedMediaBytes: p.estimatedMediaBytes }),
+  }, async () => new Blob([output.bytes]));
+  assert.equal(result.bytes, data.length);
+  const midStream = updates.find(u => u.phase === 'processing' && u.outputBytes === split);
+  assert.ok(midStream, 'expected a mid-stream processing progress update');
+  assert.equal(midStream.estimatedMediaBytes, data.length);
+});

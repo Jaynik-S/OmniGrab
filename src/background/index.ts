@@ -10,12 +10,19 @@ import { persistedText } from '../core/limits.ts';
 import { DownloadStore } from '../downloads/store.ts';
 import { createDownloadCoordinator, trustedPopup } from '../downloads/coordinator.ts';
 import { createBrowserDownloadAdapter } from '../downloads/browser-adapter.ts';
-import type { DownloadStartRequest } from '../downloads/model.ts';
+import type { DownloadStartRequest, DownloadState } from '../downloads/model.ts';
+import { createBadgeController } from './badge.ts';
 
 const KEY = 'detectionState';
+let latestSnapshot: Snapshot | undefined;
+let latestDownloads: DownloadState | undefined;
 const store = new DetectionStore({
   load: async () => (await chrome.storage.session.get(KEY))[KEY] as Snapshot | undefined,
-  save: async snapshot => { await chrome.storage.session.set({ [KEY]: snapshot }); },
+  save: async snapshot => {
+    await chrome.storage.session.set({ [KEY]: snapshot });
+    latestSnapshot = snapshot;
+    void badge.syncActiveTabs();
+  },
 });
 const probes = new ManifestProbe(store, undefined, { contextFetcher: createPageManifestFetcher(store) });
 const requests = new RequestTracker();
@@ -23,7 +30,15 @@ const lifecycle = new DocumentLifecycle();
 const report = (error: unknown) => console.warn('Detection operation failed:', error instanceof Error ? error.message : String(error));
 const downloadStore = new DownloadStore({
   load: async () => (await chrome.storage.local.get('downloadState')).downloadState,
-  save: async state => { await chrome.storage.local.set({ downloadState: state }); },
+  save: async state => {
+    await chrome.storage.local.set({ downloadState: state });
+    latestDownloads = state;
+    void badge.syncActiveTabs();
+  },
+});
+const badge = createBadgeController({
+  readSnapshot: async () => latestSnapshot ?? (latestSnapshot ??= await store.read()),
+  readDownloads: async () => latestDownloads ?? (latestDownloads ??= await downloadStore.read()),
 });
 const downloadAdapter = createBrowserDownloadAdapter(() => store.read(), selection => {
   const token = lifecycle.capture(selection.tabId, selection.frameId);
@@ -53,6 +68,7 @@ chrome.webNavigation.onCommitted.addListener(details => {
   ).then(async () => {
     if (details.frameId === 0) await downloads.reconcile();
     await probes.recover();
+    await badge.syncTab(details.tabId, { force: details.frameId === 0 });
   }).catch(report);
 });
 chrome.webNavigation.onHistoryStateUpdated.addListener(details => {
@@ -91,9 +107,16 @@ chrome.webNavigation.onErrorOccurred.addListener(details => {
     ]);
   }).catch(report);
 });
+chrome.tabs.onActivated.addListener(activeInfo => {
+  void badge.syncTab(activeInfo.tabId);
+});
 chrome.tabs.onRemoved.addListener(tabId => {
   lifecycle.removed(tabId);
-  void store.dispatch(s => removeTab(s, tabId)).then(() => downloads.reconcile()).catch(report);
+  badge.removeTab(tabId);
+  void store.dispatch(s => removeTab(s, tabId))
+    .then(() => downloads.reconcile())
+    .then(() => badge.syncActiveTabs())
+    .catch(report);
 });
 
 const filter: chrome.webRequest.RequestFilter = {
@@ -163,6 +186,7 @@ async function message(raw: unknown, sender: chrome.runtime.MessageSender) {
     if (m.type === 'download-cancel' && typeof m.jobId === 'string') return downloads.cancel(m.jobId);
     if (m.type === 'download-retry' && typeof m.jobId === 'string' && typeof m.requestId === 'string') return downloads.retry(m.jobId, m.requestId);
     if (m.type === 'download-clear-history') return downloads.clearHistory();
+    if (m.type === 'download-show' && typeof m.jobId === 'string') return downloads.show(m.jobId);
     if (m.type === 'download-snapshot') return downloads.snapshot();
     return { ok: false, error: { code: 'download-message-invalid', message: 'Invalid download request' } };
   }
@@ -227,9 +251,13 @@ chrome.runtime.onMessage.addListener((raw, sender, reply) => {
   void message(raw, sender).then(reply, error => reply({ error: error instanceof Error ? error.message : String(error) }));
   return true;
 });
-void downloads.reconcile();
+void downloads.reconcile().then(result => {
+  latestDownloads ??= { version: 1, jobs: result.jobs };
+  return badge.syncActiveTabs();
+}).catch(report);
 
 void store.read().then(async restored => {
+  latestSnapshot ??= restored;
   const tokens = new Map(Object.keys(restored.tabs).map(Number).map(tabId => [tabId, lifecycle.capture(tabId, 0)]));
   const tabs = await chrome.tabs.query({});
   const open = new Set(tabs.map(t => t.id));
@@ -238,4 +266,5 @@ void store.read().then(async restored => {
     return s;
   });
   await probes.recover();
+  await badge.syncActiveTabs();
 }).catch(report);
