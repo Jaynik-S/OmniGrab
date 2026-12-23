@@ -3,6 +3,7 @@ import type { DownloadPlan, ResourceGrant } from './model.ts';
 import { parseDownloadHls } from './hls-plan.ts';
 import type { RemuxSourceAdapter } from './remux-source.ts';
 import { fragmentVideoLead } from './mp4-timing.ts';
+import { httpUrl } from './validation.ts';
 
 function signature(value: unknown): string {
   if (value instanceof ArrayBuffer) return [...new Uint8Array(value)].join(',');
@@ -17,13 +18,23 @@ interface SegmentDescriptor extends ResourceGrant {
 
 /** Keep current MAP and resolved inclusive byte ranges; timing remains owned by the original Input. */
 function* segments(plan: DownloadPlan): Generator<SegmentDescriptor> {
-  const separateAudio = plan.selection.audioUrl !== plan.selection.videoUrl ? plan.selection.audioUrl : undefined;
-  const playlists = [{ url: plan.selection.videoUrl, video: true, audio: !separateAudio },
-    ...(separateAudio ? [{ url: separateAudio, video: false, audio: true }] : [])];
+  const videoTrack = plan.tracks?.video ?? { url: plan.selection.videoUrl, format: 'hls' as const };
+  const audioTrack = plan.tracks
+    ? plan.tracks.audio
+    : (plan.selection.audioUrl && plan.selection.audioUrl !== plan.selection.videoUrl
+      ? { url: plan.selection.audioUrl, format: 'hls' as const }
+      : undefined);
+  const separateAudio = audioTrack && (audioTrack.url !== videoTrack.url || audioTrack.format !== videoTrack.format)
+    ? audioTrack
+    : undefined;
+  const playlists: Array<{ url: string; video: boolean; audio: boolean }> = [];
+  if (videoTrack.format === 'hls') playlists.push({ url: videoTrack.url, video: true, audio: !separateAudio });
+  if (separateAudio?.format === 'hls') playlists.push({ url: separateAudio.url, video: false, audio: true });
   for (const playlist of playlists) {
     const manifest = plan.manifests.find(entry => entry.url === playlist.url);
     if (!manifest) throw new Error('Selected playlist is missing');
-    const parsed = parseDownloadHls(manifest.text, playlist.url, playlist.url);
+    const baseUrl = httpUrl(playlist.url) ? playlist.url : plan.selection.sourceUrl;
+    const parsed = parseDownloadHls(manifest.text, baseUrl, baseUrl);
     if (parsed.master) throw new Error('Selected playlist must contain media');
     let map = ''; let mapGrant: ResourceGrant | undefined; let duration = ''; let resource = 0;
     for (const raw of parsed.text.split('\n')) {
@@ -41,10 +52,10 @@ function* segments(plan: DownloadPlan): Generator<SegmentDescriptor> {
   }
 }
 
-async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTrack, audio: InputAudioTrack) {
+async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTrack, audio?: InputAudioTrack) {
   const expectedVideo = signature({ codec: await video.getCodec(), width: await video.getCodedWidth(),
     height: await video.getCodedHeight(), config: await video.getDecoderConfig() });
-  const expectedAudio = signature({ codec: await audio.getCodec(), config: await audio.getDecoderConfig() });
+  const expectedAudio = audio ? signature({ codec: await audio.getCodec(), config: await audio.getDecoderConfig() }) : undefined;
   return async (segment: SegmentDescriptor): Promise<void> => {
     sources.check();
     const probe = sources.open(segment.playlistUrl, segment.text);
@@ -57,8 +68,12 @@ async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTr
       }
       if (segment.audio) {
         const actual = await probe.getPrimaryAudioTrack();
-        if (!actual || signature({ codec: await actual.getCodec(), config: await actual.getDecoderConfig() }) !== expectedAudio)
+        if (expectedAudio !== undefined) {
+          if (!actual || signature({ codec: await actual.getCodec(), config: await actual.getDecoderConfig() }) !== expectedAudio)
+            throw new Error('Audio decoder configuration changes between HLS segments');
+        } else if (actual) {
           throw new Error('Audio decoder configuration changes between HLS segments');
+        }
       }
       sources.check();
     } finally { sources.release(probe); }
@@ -67,15 +82,16 @@ async function segmentValidator(sources: RemuxSourceAdapter, video: InputVideoTr
 
 /** Public segmented getters only expose the first track. Probe each segment's actual track separately. */
 export async function validateSegmentConfigurations(plan: DownloadPlan, sources: RemuxSourceAdapter,
-  video: InputVideoTrack, audio: InputAudioTrack): Promise<void> {
+  video: InputVideoTrack, audio?: InputAudioTrack): Promise<void> {
   const validate = await segmentValidator(sources, video, audio);
   for (const segment of segments(plan)) await validate(segment);
 }
 
 /** Gate unambiguous child URLs; a URL-only source callback cannot distinguish reused ranges or MAP identities. */
 export async function prepareSegmentValidation(plan: DownloadPlan, sources: RemuxSourceAdapter,
-  video: InputVideoTrack, audio: InputAudioTrack): Promise<number> {
+  video: InputVideoTrack, audio?: InputAudioTrack): Promise<number> {
   const descriptors = [...segments(plan)];
+  if (!descriptors.length) return 0;
   const first = descriptors.find(segment => segment.video);
   const lead = first?.map ? fragmentVideoLead(await sources.metadataPrefix(first.map), await sources.metadataPrefix(first)) : 0;
   const byUrl = new Map(descriptors.map(segment => [segment.url, segment]));

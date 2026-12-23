@@ -3,21 +3,17 @@ import type { DownloadHost, HostStatus } from './host-protocol.ts';
 import type { DownloadAttachment } from './transport.ts';
 import { DownloadStore, isTerminalPhase } from './store.ts';
 import { downloadFailure, failureMessage } from './errors.ts';
-
 export type JobOutcome =
-  | { ok: true; job: DownloadJob }
-  | { ok: false; error: { code: string; message: string }; job?: DownloadJob };
-
+  { ok: true; job: DownloadJob } | { ok: false; error: { code: string; message: string }; job?: DownloadJob };
 export type ClearHistoryOutcome =
   | { ok: true; jobs: DownloadJob[]; clearedIds: string[]; clearedRequestIds: string[] }
   | { ok: false; error: { code: string; message: string }; jobs?: DownloadJob[] };
-
+export type ShowOutcome = { ok: true } | { ok: false; error: { code: string; message: string } };
 export interface BrowserTransfer {
   id: number;
   url: string;
   state: 'in_progress' | 'complete' | 'interrupted';
 }
-
 export interface CoordinatorDependencies {
   store: DownloadStore;
   select(request: DownloadStartRequest): Promise<DownloadSelection>;
@@ -32,12 +28,12 @@ export interface CoordinatorDependencies {
     save(job: DownloadJob): Promise<number>;
     search(job: DownloadJob): Promise<BrowserTransfer[]>;
     cancel(id: number): Promise<void>;
+    show?(id: number): Promise<boolean> | boolean;
   };
   uuid?: () => string;
   capability?: () => string;
   now?: () => number;
 }
-
 export function trustedPopup(
   sender: chrome.runtime.MessageSender,
   runtimeId: string,
@@ -45,20 +41,21 @@ export function trustedPopup(
 ): boolean {
   return sender.id === runtimeId && !sender.tab && sender.url === popupUrl;
 }
-
 /** Locks order metadata/lifecycle actions; the read-only document validator never takes this lock. */
-export function createDownloadCoordinator(deps: CoordinatorDependencies) {
-  const now = deps.now ?? Date.now;
-  const uuid = deps.uuid ?? (() => crypto.randomUUID());
+export function createDownloadCoordinator(d: CoordinatorDependencies) {
+  const now = d.now ?? Date.now,
+    uuid = d.uuid ?? (() => crypto.randomUUID());
   let tail = Promise.resolve();
   let recoveryDelay = 500;
-
+  let sweepNeeded = false;
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
     const next = tail.then(work);
-    tail = next.then(() => {}, () => {});
+    tail = next.then(
+      () => {},
+      () => {},
+    );
     return next;
   };
-
   const error = (code: string, job?: DownloadJob): JobOutcome => ({
     ok: false,
     error: {
@@ -66,13 +63,11 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
       message:
         code === 'download-cleanup-pending'
           ? 'Download cleanup is still waiting for resource settlement. Recovery will retry automatically.'
-          : failureMessage(code) ?? code.replaceAll('-', ' '),
+          : (failureMessage(code) ?? code.replaceAll('-', ' ')),
     },
     ...(job ? { job } : {}),
   });
-
-  const readJob = async (id: string) => (await deps.store.read()).jobs.find(job => job.id === id);
-
+  const readJob = async (id: string) => (await d.store.read()).jobs.find((j) => j.id === id);
   async function patch(id: string, update: (job: DownloadJob) => void) {
     // All coordinator mutations hold serial(). Do not emit storage changes for a readonly refresh.
     const current = await readJob(id);
@@ -81,23 +76,23 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
     update(next);
     if (JSON.stringify(next) === JSON.stringify(current)) return current;
     next.updatedAt = Math.max(now(), next.createdAt);
-    const state = await deps.store.dispatch(currentState => ({
-      ...currentState,
-      jobs: currentState.jobs.map(job => (job.id === id ? next : job)),
+    const state = await d.store.dispatch((s) => ({
+      ...s,
+      jobs: s.jobs.map((j) => (j.id === id ? next : j)),
     }));
-    return state.jobs.find(job => job.id === id)!;
+    return state.jobs.find((j) => j.id === id)!;
   }
-
   async function cleanup(job: DownloadJob): Promise<boolean> {
+    if (job.attachment || job.tempFile) sweepNeeded = true;
     // A host that never accepted run could not issue any page-side media reads.
     const unstarted =
       !!job.attachment &&
-      (await deps.host.status()).some(status => status.jobId === job.id && !status.started);
-    await deps.host.cancel(job.id);
+      (await d.host.status()).some((status) => status.jobId === job.id && !status.started);
+    await d.host.cancel(job.id);
     if (job.attachment) {
-      if (!unstarted && !(await deps.detach(job))) {
-        await patch(job.id, draft => {
-          draft.failure ??= {
+      if (!unstarted && !(await d.detach(job))) {
+        await patch(job.id, (j) => {
+          j.failure ??= {
             code: 'download-cleanup-pending',
             stage: 'cleanup',
             message: 'Download cleanup is still waiting for resource settlement.',
@@ -105,21 +100,18 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
         });
         return false;
       }
-      await deps.host.confirm(job.id, job.attachment.capability);
-      job = await patch(job.id, draft => {
-        delete draft.attachment;
+      await d.host.confirm(job.id, job.attachment.capability);
+      job = await patch(job.id, (j) => {
+        delete j.attachment;
       });
     }
-    await deps.host.release(job);
-    await patch(job.id, draft => {
-      delete draft.tempFile;
-      if (draft.failure?.code === 'download-cleanup-pending') {
-        delete draft.failure;
-      }
+    await d.host.release(job);
+    await patch(job.id, (j) => {
+      delete j.tempFile;
+      if (j.failure?.code === 'download-cleanup-pending') delete j.failure;
     });
     return true;
   }
-
   async function finish(
     job: DownloadJob,
     phase: 'complete' | 'failed' | 'interrupted' | 'canceled',
@@ -127,20 +119,19 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
     status?: HostStatus,
   ) {
     // A failure notification may be the first snapshot after a worker flush. Persist it before releasing the host.
-    job = await patch(job.id, draft => {
-      if (status?.progress) draft.progress = status.progress;
-      if (code) draft.failure = downloadFailure(code, status?.stage);
-      draft.phase = phase;
+    job = await patch(job.id, (j) => {
+      if (status?.progress) j.progress = status.progress;
+      if (code) j.failure = downloadFailure(code, status?.stage);
+      j.phase = phase;
     });
     return await cleanup(job);
   }
-
   async function browserState(job: DownloadJob): Promise<void> {
-    const matches = await deps.browser.search(job);
+    const matches = await d.browser.search(job);
     if (matches.length !== 1) {
-      await patch(job.id, draft => {
-        draft.phase = 'interrupted';
-        draft.failure = {
+      await patch(job.id, (j) => {
+        j.phase = 'interrupted';
+        j.failure = {
           code: 'download-save-uncertain',
           stage: 'saving',
           message:
@@ -150,158 +141,137 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
       return;
     }
     const item = matches[0]!;
-    if (job.browserDownloadId !== item.id) {
-      job = await patch(job.id, draft => {
-        draft.browserDownloadId = item.id;
-        draft.phase = 'saving';
+    if (job.browserDownloadId !== item.id)
+      job = await patch(job.id, (j) => {
+        j.browserDownloadId = item.id;
+        j.phase = 'saving';
       });
-    }
-    if (item.state === 'complete') {
-      await finish(job, 'complete');
-    } else if (item.state === 'interrupted') {
-      await finish(job, 'interrupted', 'download-browser-interrupted');
-    }
+    if (item.state === 'complete') await finish(job, 'complete');
+    else if (item.state === 'interrupted') await finish(job, 'interrupted', 'download-browser-interrupted');
   }
-
-  async function reconcileInner(): Promise<void> {
-    let jobs = (await deps.store.read()).jobs;
-    if (deps.store.error?.startsWith('Invalid or unavailable')) {
-      throw Error('download-metadata-unavailable');
-    }
-
+  async function reconcileInner() {
+    let jobs = (await d.store.read()).jobs;
+    if (d.store.error?.startsWith('Invalid or unavailable')) throw Error('download-metadata-unavailable');
     for (const job of jobs.filter(
-      entry => isTerminalPhase(entry.phase) && entry.failure?.code === 'download-save-uncertain',
+      (j) => isTerminalPhase(j.phase) && j.failure?.code === 'download-save-uncertain',
     )) {
-      const matches = await deps.browser.search(job);
+      sweepNeeded = true;
+      const matches = await d.browser.search(job);
       if (matches.length !== 1) return;
       const transfer = matches[0]!;
-      const recovered = await patch(job.id, draft => {
-        draft.browserDownloadId = transfer.id;
-        draft.phase = 'saving';
-        delete draft.failure;
+      const recovered = await patch(job.id, (j) => {
+        j.browserDownloadId = transfer.id;
+        j.phase = 'saving';
+        delete j.failure;
       });
-      if (transfer.state === 'complete') {
-        await finish(recovered, 'complete');
-      } else if (transfer.state === 'interrupted') {
+      if (transfer.state === 'complete') await finish(recovered, 'complete');
+      else if (transfer.state === 'interrupted')
         await finish(recovered, 'interrupted', 'download-browser-interrupted');
-      }
     }
-
-    jobs = (await deps.store.read()).jobs;
+    jobs = (await d.store.read()).jobs;
     // Unsettled old identities block all replacement IO, including after a host/browser restart.
     for (const job of jobs.filter(
-      entry =>
-        isTerminalPhase(entry.phase) &&
-        (entry.attachment || entry.tempFile || entry.failure?.code === 'download-cleanup-pending'),
-    )) {
+      (j) =>
+        isTerminalPhase(j.phase) &&
+        (j.attachment || j.tempFile || j.failure?.code === 'download-cleanup-pending'),
+    ))
       if (!(await cleanup(job))) return;
-    }
-
-    const statuses = await deps.host.status();
-    jobs = (await deps.store.read()).jobs;
-    const active = jobs.find(job => !isTerminalPhase(job.phase) && job.phase !== 'queued');
+    const statuses = await d.host.status();
+    if (statuses.length) sweepNeeded = true;
+    jobs = (await d.store.read()).jobs;
+    const active = jobs.find((j) => !isTerminalPhase(j.phase) && j.phase !== 'queued');
     if (active) {
-      if (active.saveIntent || active.browserDownloadId !== undefined) {
-        await browserState(active);
-      } else {
-        const status = statuses.find(entry => entry.jobId === active.id);
-        if (!status) {
-          await finish(active, 'interrupted', 'download-host-lost');
-        } else if (!status.started) {
-          await finish(active, 'interrupted', 'download-bootstrap-interrupted');
-        } else if (status.phase === 'failed') {
+      sweepNeeded = true;
+      if (active.saveIntent || active.browserDownloadId !== undefined) await browserState(active);
+      else {
+        const status = statuses.find((s) => s.jobId === active.id);
+        if (!status) await finish(active, 'interrupted', 'download-host-lost');
+        else if (!status.started) await finish(active, 'interrupted', 'download-bootstrap-interrupted');
+        else if (status.phase === 'failed')
           await finish(
             active,
             status.error === 'download-worker-lost' ? 'interrupted' : 'failed',
             status.error ?? 'download-processing-failed',
             status,
           );
-        } else if (status.phase === 'ready-to-save' && status.objectUrl && status.tempFile) {
-          const job = await patch(active.id, draft => {
-            draft.phase = 'ready-to-save';
-            draft.tempFile = status.tempFile;
-            draft.saveIntent = { objectUrl: status.objectUrl!, attemptedAt: now() };
-            if (status.progress) draft.progress = status.progress;
+        else if (status.phase === 'ready-to-save' && status.objectUrl && status.tempFile) {
+          const job = await patch(active.id, (j) => {
+            j.phase = 'ready-to-save';
+            j.tempFile = status.tempFile;
+            j.saveIntent = { objectUrl: status.objectUrl!, attemptedAt: now() };
+            if (status.progress) j.progress = status.progress;
           });
           // Intent is durable before the external side effect. Any uncertainty is reconciled, never replayed.
           let browserId: number;
           try {
-            browserId = await deps.browser.save(job);
+            browserId = await d.browser.save(job);
           } catch {
             await browserState(job);
             return;
           }
-          const saving = await patch(job.id, draft => {
-            draft.browserDownloadId = browserId;
-            draft.phase = 'saving';
+          const saving = await patch(job.id, (j) => {
+            j.browserDownloadId = browserId;
+            j.phase = 'saving';
           });
           await browserState(saving);
-        } else if (status.progress || status.phase === 'processing') {
-          await patch(active.id, draft => {
-            draft.phase = status.phase === 'processing' ? 'processing' : 'resolving';
-            if (status.progress) draft.progress = status.progress;
+        } else if (status.progress || status.phase === 'processing')
+          await patch(active.id, (j) => {
+            j.phase = status.phase === 'processing' ? 'processing' : 'resolving';
+            if (status.progress) j.progress = status.progress;
           });
-        }
       }
     }
-
-    jobs = (await deps.store.read()).jobs;
+    jobs = (await d.store.read()).jobs;
     if (
       jobs.some(
-        job =>
-          (!isTerminalPhase(job.phase) && job.phase !== 'queued') ||
-          (isTerminalPhase(job.phase) && job.attachment),
+        (j) =>
+          (!isTerminalPhase(j.phase) && j.phase !== 'queued') || (isTerminalPhase(j.phase) && j.attachment),
       )
-    ) {
+    )
       return;
-    }
-
-    const queued = jobs.find(job => job.phase === 'queued');
+    const queued = jobs.find((j) => j.phase === 'queued');
     if (!queued) {
-      await deps.host.sweep(jobs.flatMap(job => (job.tempFile ? [job.tempFile] : [])));
+      if (sweepNeeded || (await d.host.exists?.())) {
+        await d.host.sweep(jobs.flatMap((j) => (j.tempFile ? [j.tempFile] : [])));
+        sweepNeeded = false;
+      }
       return;
     }
-
-    if (!(await deps.validate(queued.selection))) {
+    if (!(await d.validate(queued.selection))) {
       await finish(queued, 'failed', 'download-stale-selection');
       return reconcileInner();
     }
-
-    let job = await patch(queued.id, draft => {
-      draft.phase = 'resolving';
-      draft.tempFile = `${draft.id}.mp4`;
-      draft.attachment = {
-        jobId: draft.id,
-        capability: deps.capability?.() ?? crypto.randomUUID() + crypto.randomUUID(),
-        tabId: draft.selection.tabId,
-        frameId: draft.selection.frameId,
-        documentId: draft.selection.documentId,
+    let job = await patch(queued.id, (j) => {
+      j.phase = 'resolving';
+      j.tempFile = j.id + '.' + j.selection.output;
+      j.attachment = {
+        jobId: j.id,
+        capability: d.capability?.() ?? crypto.randomUUID() + crypto.randomUUID(),
+        tabId: j.selection.tabId,
+        frameId: j.selection.frameId,
+        documentId: j.selection.documentId,
       };
     });
-
+    sweepNeeded = true;
     let attachAttempted = false;
     try {
-      const attachment = await deps.host.prepare(job);
+      const attachment = await d.host.prepare(job);
       attachAttempted = true;
-      await deps.attach(attachment);
-      await deps.host.run(job.id);
+      await d.attach(attachment);
+      await d.host.run(job.id);
     } catch {
       // No producer can know this capability until attach is invoked, even if prepare lost its reply.
-      if (!attachAttempted) {
-        job = await patch(job.id, draft => {
-          delete draft.attachment;
+      if (!attachAttempted)
+        job = await patch(job.id, (j) => {
+          delete j.attachment;
         });
-      }
-      if (await finish(job, 'failed', 'download-host-start-failed')) {
-        return reconcileInner();
-      }
+      if (await finish(job, 'failed', 'download-host-start-failed')) return reconcileInner();
     }
   }
-
   async function clearOldFailures() {
-    if (!deps.currentEpoch) return;
-    const failures = (await deps.store.read()).jobs.filter(
-      job =>
+    if (!d.currentEpoch) return;
+    const failures = (await d.store.read()).jobs.filter(
+      (job) =>
         (job.phase === 'failed' || job.phase === 'interrupted') &&
         !job.attachment &&
         !job.tempFile &&
@@ -311,29 +281,27 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
     if (!failures.length) return;
     const epochs = new Map(
       await Promise.all(
-        [...new Set(failures.map(job => job.selection.tabId))].map(
-          async tabId => [tabId, await deps.currentEpoch!(tabId)] as const,
+        [...new Set(failures.map((job) => job.selection.tabId))].map(
+          async (tabId) => [tabId, await d.currentEpoch!(tabId)] as const,
         ),
       ),
     );
     const removed = new Set(
       failures
         .filter(
-          job =>
+          (job) =>
             epochs.get(job.selection.tabId) !== undefined &&
             epochs.get(job.selection.tabId) !== job.selection.epoch,
         )
-        .map(job => job.id),
+        .map((job) => job.id),
     );
     // Unsettled records retain cleanup authority; only durably settled failures can disappear.
-    if (removed.size) {
-      await deps.store.dispatch(state => ({
+    if (removed.size)
+      await d.store.dispatch((state) => ({
         ...state,
-        jobs: state.jobs.filter(job => !removed.has(job.id)),
+        jobs: state.jobs.filter((job) => !removed.has(job.id)),
       }));
-    }
   }
-
   const reconcile = () =>
     serial(async () => {
       let failure: { code: string; message: string } | undefined;
@@ -348,60 +316,69 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
       }
       let jobs: DownloadJob[] = [];
       try {
-        jobs = (await deps.store.read()).jobs;
+        jobs = (await d.store.read()).jobs;
       } catch {
         failure ??= {
           code: 'download-reconcile-failed',
           message: 'Download metadata could not be read. Recovery will be retried.',
         };
       }
-      if (deps.scheduleRecovery) {
-        const pending =
-          !!failure ||
-          jobs.some(
-            job =>
-              !isTerminalPhase(job.phase) ||
-              job.attachment ||
-              job.tempFile ||
-              job.failure?.code === 'download-save-uncertain',
-          );
+      const pending =
+        !!failure ||
+        jobs.some(
+          (job) =>
+            !isTerminalPhase(job.phase) ||
+            !!job.attachment ||
+            !!job.tempFile ||
+            job.failure?.code === 'download-save-uncertain' ||
+            (!!job.saveIntent && job.browserDownloadId === undefined),
+        );
+      let recoverySettled = true;
+      if (d.scheduleRecovery) {
         try {
-          await deps.scheduleRecovery(pending ? recoveryDelay : 0);
+          await d.scheduleRecovery(pending ? recoveryDelay : 0);
           recoveryDelay = pending ? Math.min(recoveryDelay * 2, 5000) : 500;
         } catch {
+          recoverySettled = false;
           failure ??= {
             code: 'download-recovery-schedule-failed',
             message: 'Download recovery could not be scheduled. Reopen the popup to retry cleanup.',
           };
         }
       }
+      if (!pending && recoverySettled && d.host.close) {
+        try {
+          await d.host.close();
+        } catch {
+          /* Closing an idle offscreen document is best-effort. */
+        }
+      }
       return failure ? { ok: false as const, error: failure, jobs } : { ok: true as const, jobs };
     });
-
   const kick = () => {
     void reconcile();
   };
-
   async function start(request: DownloadStartRequest): Promise<JobOutcome> {
     const outcome = await serial(async (): Promise<JobOutcome> => {
       try {
-        const jobs = (await deps.store.read()).jobs;
-        if (deps.store.error) return error('download-metadata-unavailable');
-        const existing = jobs.find(job => job.requestId === request?.requestId);
+        const jobs = (await d.store.read()).jobs;
+        if (d.store.error) return error('download-metadata-unavailable');
+        const existing = jobs.find((j) => j.requestId === request?.requestId);
         if (existing) return { ok: true, job: existing };
-        const selection = await deps.select(request);
-        if (!(await deps.validate(selection))) return error('download-stale-selection');
+        const selection = await d.select(request);
+        if (!(await d.validate(selection))) return error('download-stale-selection');
         const same = jobs.find(
-          job =>
-            !isTerminalPhase(job.phase) &&
-            job.selection.sourceUrl === selection.sourceUrl &&
-            job.selection.videoUrl === selection.videoUrl &&
-            job.selection.audioUrl === selection.audioUrl,
+          (j) =>
+            !isTerminalPhase(j.phase) &&
+            j.selection.sourceUrl === selection.sourceUrl &&
+            j.selection.videoUrl === selection.videoUrl &&
+            j.selection.audioUrl === selection.audioUrl &&
+            j.selection.protocol === selection.protocol &&
+            (selection.protocol !== 'dash' ||
+              j.selection.requestedVariantId === selection.requestedVariantId),
         );
         if (same) return { ok: true, job: same };
-        if (jobs.filter(job => job.phase === 'queued').length >= 2) {
-          return error('download-queue-full');
-        }
+        if (jobs.filter((j) => j.phase === 'queued').length >= 2) return error('download-queue-full');
         const time = now();
         const job: DownloadJob = {
           version: 1,
@@ -413,7 +390,7 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
           updatedAt: time,
           progress: { phase: 'processing', inputBytes: 0, outputBytes: 0 },
         };
-        await deps.store.dispatch(state => ({ ...state, jobs: [...state.jobs, job] }));
+        await d.store.dispatch((s) => ({ ...s, jobs: [...s.jobs, job] }));
         return { ok: true, job };
       } catch {
         return error('download-start-failed');
@@ -422,37 +399,30 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
     if (outcome.ok) kick();
     return outcome;
   }
-
   async function cancel(id: string): Promise<JobOutcome> {
     const result = await serial(async (): Promise<JobOutcome> => {
       const job = await readJob(id);
       if (!job) return error('download-job-missing');
       try {
-        if (job.failure?.code === 'download-save-uncertain') {
-          return error('download-save-uncertain', job);
-        }
+        if (job.failure?.code === 'download-save-uncertain') return error('download-save-uncertain', job);
         if (job.saveIntent && !isTerminalPhase(job.phase)) {
-          let items = await deps.browser.search(job);
+          let items = await d.browser.search(job);
           if (items.length !== 1) return error('download-save-uncertain', job);
           if (items[0]!.state === 'in_progress') {
-            await deps.browser.cancel(items[0]!.id);
-            items = await deps.browser.search(job);
-            if (items.length !== 1 || items[0]!.state === 'in_progress') {
+            await d.browser.cancel(items[0]!.id);
+            items = await d.browser.search(job);
+            if (items.length !== 1 || items[0]!.state === 'in_progress')
               return error('download-browser-cancel-pending', job);
-            }
           }
           if (items[0]!.state === 'complete') {
-            if (!(await finish(job, 'complete'))) {
-              return error('download-cleanup-pending', await readJob(id));
-            }
+            if (!(await finish(job, 'complete'))) return error('download-cleanup-pending', await readJob(id));
             return { ok: true, job: (await readJob(id))! };
           }
         }
-        if (!isTerminalPhase(job.phase) && !(await finish(job, 'canceled', 'download-canceled'))) {
+        if (!isTerminalPhase(job.phase) && !(await finish(job, 'canceled', 'download-canceled')))
           return error('download-cleanup-pending', await readJob(id));
-        } else if (isTerminalPhase(job.phase) && !(await cleanup(job))) {
+        else if (isTerminalPhase(job.phase) && !(await cleanup(job)))
           return error('download-cleanup-pending', await readJob(id));
-        }
         return { ok: true, job: (await readJob(id))! };
       } catch {
         return error('download-cancel-failed', job);
@@ -461,71 +431,61 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
     kick();
     return result;
   }
-
   async function retry(id: string, requestId: string): Promise<JobOutcome> {
     try {
       const job = await readJob(id);
-      if (!job || !isTerminalPhase(job.phase) || job.phase === 'complete') {
+      if (!job || !isTerminalPhase(job.phase) || job.phase === 'complete')
         return error('download-retry-invalid', job);
-      }
       if (job.attachment || job.tempFile) return error('download-cleanup-pending', job);
       if (job.saveIntent) {
-        const matches = await deps.browser.search(job);
-        if (matches.length !== 1 || matches[0]!.state !== 'interrupted') {
+        const matches = await d.browser.search(job);
+        if (matches.length !== 1 || matches[0]!.state !== 'interrupted')
           return error('download-save-uncertain', job);
-        }
       }
-      const selection = job.selection;
+      const s = job.selection;
       return start({
         requestId,
-        tabId: selection.tabId,
-        epoch: selection.epoch,
-        mediaId: selection.mediaId,
-        instance: selection.instance,
-        variantId: selection.requestedVariantId,
-        filename: selection.filename,
+        tabId: s.tabId,
+        epoch: s.epoch,
+        mediaId: s.mediaId,
+        instance: s.instance,
+        variantId: s.requestedVariantId,
+        filename: s.filename,
       });
     } catch {
       return error('download-retry-failed');
     }
   }
-
   const isClearable = (job: DownloadJob) =>
     isTerminalPhase(job.phase) &&
     !job.attachment &&
     !job.tempFile &&
     job.failure?.code !== 'download-save-uncertain' &&
     (!job.saveIntent || job.browserDownloadId !== undefined);
-
   async function clearHistory(): Promise<ClearHistoryOutcome> {
     return serial(async (): Promise<ClearHistoryOutcome> => {
       try {
-        const jobs = (await deps.store.read()).jobs;
-        if (deps.store.error) {
+        const jobs = (await d.store.read()).jobs;
+        if (d.store.error)
           return {
             ok: false,
             error: {
               code: 'download-metadata-unavailable',
-              message:
-                failureMessage('download-metadata-unavailable') ??
-                'Download metadata is unavailable.',
+              message: failureMessage('download-metadata-unavailable') ?? 'Download metadata is unavailable.',
             },
           };
-        }
         const removable = jobs.filter(isClearable);
-        if (!removable.length) {
-          return { ok: true, jobs, clearedIds: [], clearedRequestIds: [] };
-        }
-        const removed = new Set(removable.map(job => job.id));
-        const next = await deps.store.dispatch(state => ({
+        if (!removable.length) return { ok: true, jobs, clearedIds: [], clearedRequestIds: [] };
+        const removed = new Set(removable.map((job) => job.id));
+        const next = await d.store.dispatch((state) => ({
           ...state,
-          jobs: state.jobs.filter(job => !removed.has(job.id)),
+          jobs: state.jobs.filter((job) => !removed.has(job.id)),
         }));
         return {
           ok: true,
           jobs: next.jobs,
-          clearedIds: removable.map(job => job.id),
-          clearedRequestIds: removable.map(job => job.requestId),
+          clearedIds: removable.map((job) => job.id),
+          clearedRequestIds: removable.map((job) => job.requestId),
         };
       } catch {
         return {
@@ -535,12 +495,49 @@ export function createDownloadCoordinator(deps: CoordinatorDependencies) {
       }
     });
   }
-
+  async function show(id: string): Promise<ShowOutcome> {
+    const job = await readJob(id);
+    if (!job)
+      return {
+        ok: false,
+        error: { code: 'download-job-missing', message: 'Download record was not found.' },
+      };
+    if (
+      job.phase !== 'complete' ||
+      job.browserDownloadId === undefined ||
+      typeof d.browser.show !== 'function'
+    ) {
+      return {
+        ok: false,
+        error: {
+          code: 'download-show-unavailable',
+          message: 'Only completed downloads can be opened in the folder.',
+        },
+      };
+    }
+    try {
+      const shown = await d.browser.show(job.browserDownloadId);
+      if (shown) return { ok: true };
+      return {
+        ok: false,
+        error: {
+          code: 'download-file-unavailable',
+          message: 'The saved file is no longer available in Chrome downloads.',
+        },
+      };
+    } catch {
+      return {
+        ok: false,
+        error: { code: 'download-show-failed', message: 'Could not open the downloaded file in its folder.' },
+      };
+    }
+  }
   return {
     start,
     cancel,
     retry,
     clearHistory,
+    show,
     reconcile,
     async snapshot() {
       return reconcile();

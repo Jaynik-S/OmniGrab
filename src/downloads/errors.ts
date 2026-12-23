@@ -10,12 +10,16 @@ const messages: Record<string,string> = {
  'download-hls-incomplete':'The playlist is still live or incomplete. Retry when the full recording is available.',
  'download-hls-unsupported':'The playlist uses unsupported HLS features. Choose another quality or source.',
  'download-hls-malformed':'The response is not a valid HLS playlist. Refresh the source page and retry.',
+ 'download-dash-protected':'This DASH manifest contains protected media. Choose an unprotected source.',
+ 'download-dash-incomplete':'The DASH manifest is still live or incomplete. Retry when the full recording is available.',
+ 'download-dash-unsupported':'The DASH manifest uses unsupported DASH features. Choose another quality or source.',
+ 'download-dash-malformed':'The response is not a valid DASH manifest. Refresh the source page and retry.',
  'download-video-unavailable':'The selected video quality is no longer available. Rescan and select a current quality.',
  'download-audio-unavailable':'The playlist does not identify a usable audio rendition. Choose another quality or source.',
  'download-remux-failed':'The media could not be packaged into MP4. Choose another quality or source.',
- 'download-direct-invalid':'The response is not a complete, playable MP4 video. Refresh the source page or choose another source.',
- 'download-direct-failed':'The MP4 could not be copied. Refresh the source page and retry.',
- 'download-output-invalid':'The temporary MP4 is missing, empty or incomplete. Check available disk space and retry.',
+ 'download-direct-invalid':'The response is not a complete, playable media file. Refresh the source page or choose another source.',
+ 'download-direct-failed':'The media file could not be copied. Refresh the source page and retry.',
+ 'download-output-invalid':'The temporary file is missing, empty or incomplete. Check available disk space and retry.',
  'download-attachment-timeout':'The page did not connect in time. Refresh it and retry.',
  'download-processing-failed':'An unexpected download error occurred. Refresh the source page and retry.',
  'download-worker-protocol-invalid':'The processing worker returned an invalid message. Reload the extension and retry.',
@@ -64,7 +68,7 @@ export function failureMessage(code: string): string | undefined {
 /** Preserve the enclosing operation for shared transport failures such as timeouts. */
 export function failureStage(code: string, operation: DownloadFailureStage = 'remux'): DownloadFailureStage {
  if(safeStorageCode(code))return 'storage';
- if(code.startsWith('download-playlist-')||code.startsWith('download-hls-'))return 'playlist';
+ if(code.startsWith('download-playlist-')||code.startsWith('download-hls-')||code.startsWith('download-dash-'))return 'playlist';
  if(code.startsWith('download-media-')||code.startsWith('download-direct-'))return 'media';
  if(['download-stale-selection','download-video-unavailable','download-audio-unavailable'].includes(code))return 'selection';
  if(['download-host-start-failed','download-bootstrap-interrupted','download-attachment-timeout'].includes(code))return 'startup';
@@ -97,6 +101,11 @@ export function processingFailureCode(error: unknown, fallback='download-process
   if(message==='Unsupported HLS reference limit')return 'download-playlist-limit';
   if(message==='Unsupported or malformed HLS download manifest')return 'download-hls-malformed';
   if(/^Unsupported (?:HLS |nested |media after HLS |duplicate HLS )/.test(message))return 'download-hls-unsupported';
+  if(message==='Protected DASH is unsupported')return 'download-dash-protected';
+  if(message==='A complete DASH VOD manifest is required')return 'download-dash-incomplete';
+  if(message==='Unsupported DASH reference limit')return 'download-playlist-limit';
+  if(message==='Unsupported or malformed DASH download manifest'||/^Malformed DASH/.test(message))return 'download-dash-malformed';
+  if(/^Unsupported (?:multi-period )?DASH/.test(message))return 'download-dash-unsupported';
   if(message==='Required video or audio track is missing')return 'download-track-missing';
   if(message==='Unsupported video/audio codec or decoder configuration')return 'download-codec-unsupported';
   if(message==='Selected video dimensions do not match the media')return 'download-dimensions-mismatch';

@@ -1,4 +1,5 @@
 import type { DetectionStatus, MediaItem, MediaKind, Observation } from './model.ts';
+import type { DownloadOutput } from '../downloads/model.ts';
 import { normalizeUrl } from './identity.ts';
 
 export interface Classification { kind: MediaKind; status: DetectionStatus; probe: boolean; reason?: string }
@@ -35,6 +36,37 @@ export function directMp4(item: MediaItem): boolean {
   if (mime && !/^(?:application\/(?:mp4|octet-stream)|binary\/octet-stream)$/.test(mime)) return false;
   return /\.(?:mp4|m4v)$/i.test(path) || /\.(?:mp4|m4v)$/i.test(item.filename ?? '') ||
     !!(mime === 'application/mp4' && item.width && item.height);
+}
+
+/** Map a confirmed, non-fragment direct media source to its safe native output extension. */
+export function directOutput(item: MediaItem): DownloadOutput | undefined {
+  if (item.type !== 'direct' || item.status !== 'confirmed' || item.protected || item.live ||
+      item.variants.length || (item.bytes !== undefined && (!Number.isSafeInteger(item.bytes) || item.bytes <= 0))) return;
+  const path = item.url.split(/[?#]/, 1)[0];
+  const names = [path, item.filename ?? ''];
+  if (names.some(name => part.test(name) || fragment.test(name))) return;
+  if (directMp4(item)) return 'mp4';
+  const mime = item.mime?.split(';', 1)[0].trim().toLowerCase();
+  if (mime === 'video/webm' || mime === 'application/webm') return 'webm';
+  if (mime === 'audio/mp4' || mime === 'audio/x-m4a') return 'm4a';
+  if (mime === 'audio/mpeg' || mime === 'audio/mp3') return 'mp3';
+  if (mime === 'audio/aac' || mime === 'audio/x-aac' || mime === 'audio/aacp') return 'aac';
+  if (mime === 'audio/wav' || mime === 'audio/x-wav' || mime === 'audio/wave' || mime === 'audio/vnd.wave') return 'wav';
+  if (mime === 'audio/flac' || mime === 'audio/x-flac') return 'flac';
+  if (mime === 'audio/opus') return 'opus';
+  if (mime === 'audio/ogg' || (mime === 'application/ogg' && audioOnly(item))) return 'ogg';
+  if (mime === 'audio/webm') return 'weba';
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') return;
+  const check = [item.filename ?? '', path];
+  if (!audioOnly(item) && check.some(name => /\.webm$/i.test(name))) return 'webm';
+  if (check.some(name => /\.m4a$/i.test(name))) return 'm4a';
+  if (check.some(name => /\.mp3$/i.test(name))) return 'mp3';
+  if (check.some(name => /\.aac$/i.test(name))) return 'aac';
+  if (check.some(name => /\.wav$/i.test(name))) return 'wav';
+  if (check.some(name => /\.flac$/i.test(name))) return 'flac';
+  if (check.some(name => /\.opus$/i.test(name))) return 'opus';
+  if (check.some(name => /\.(?:ogg|oga)$/i.test(name))) return 'ogg';
+  if (check.some(name => /\.weba$/i.test(name))) return 'weba';
 }
 
 function extension(path: string) {

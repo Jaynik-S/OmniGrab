@@ -3,6 +3,7 @@ import type { DownloadPlan } from './model.ts';
 import type { RemuxOptions } from './remux.ts';
 
 const WINDOW = 8 * 1024 * 1024;
+const nonMediaContentType = /^(?:text\/(?:html|css|javascript)|image\/|application\/(?:json|javascript|pdf|xhtml\+xml))/;
 
 /** Validate using the staged file, never a second request to a possibly changing URL. */
 async function inspectMp4(file: Blob) {
@@ -48,6 +49,9 @@ export async function copyDirectMp4(plan: DownloadPlan, options: RemuxOptions, g
       signal.addEventListener('abort', abort, { once: true });
       try {
         signal.throwIfAborted();
+        const contentType = response.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
+        if (plan.selection.output !== 'mp4' && contentType && nonMediaContentType.test(contentType))
+          throw Error('download-direct-invalid');
         const length = response.headers.get('Content-Length');
         let expected: number | undefined;
         if (response.status === 206) {
@@ -62,6 +66,7 @@ export async function copyDirectMp4(plan: DownloadPlan, options: RemuxOptions, g
           expected = total ?? (length === null ? undefined : Number(length));
         } else throw Error('download-range-mismatch');
         if (length !== null && Number(length) + outputBytes !== expected) throw Error('download-body-truncated');
+        if (response.status === 200 && expected !== undefined && Number.isSafeInteger(expected) && expected > 0) total ??= expected;
         while (true) {
           const part = await reader.read();
           signal.throwIfAborted();
@@ -88,12 +93,20 @@ export async function copyDirectMp4(plan: DownloadPlan, options: RemuxOptions, g
   signal.throwIfAborted(); progress('finalizing');
   const file = await getFile();
   if (file.size !== outputBytes) throw Error('download-body-truncated');
-  const { duration, frameDuration } = await inspectMp4(file);
-  // A prefix ending on a fragment boundary can parse as a standalone movie.
-  // Allow one video frame, plus a small margin for edit lists and audio priming.
   const observed = plan.selection.direct?.duration;
-  if (observed !== undefined && duration + Math.max(0.05, frameDuration) + 0.001 < observed)
-    throw Error('download-truncated-media');
+  if (plan.selection.output === 'mp4') {
+    const { duration, frameDuration } = await inspectMp4(file);
+    // A prefix ending on a fragment boundary can parse as a standalone movie.
+    // Allow one video frame, plus a small margin for edit lists and audio priming.
+    if (observed !== undefined && duration + Math.max(0.05, frameDuration) + 0.001 < observed)
+      throw Error('download-truncated-media');
+    signal.throwIfAborted();
+    return { bytes: outputBytes, duration };
+  }
+  const prefix = await file.slice(0, 512).text();
+  if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(prefix)) throw Error('download-direct-invalid');
   signal.throwIfAborted();
-  return { bytes: outputBytes, duration };
+  return { bytes: outputBytes, ...(observed !== undefined ? { duration: observed } : {}) };
 }
+
+export const copyDirectFile = copyDirectMp4;

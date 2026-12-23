@@ -4,11 +4,11 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 
 let instance=0;
-async function hostFixture(t: TestContext, fetchFailure?: Error) {
+async function hostFixture(t: TestContext, fetchFailure?: Error, opfsEntries: string[] = []) {
  const key=Symbol.for('offscreen-lifecycle-test');
  const saved=['chrome','Worker','navigator'].map(name=>[name,Object.getOwnPropertyDescriptor(globalThis,name)] as const);
  let listener: any, connected: any, releaseAbort: (()=>void)|undefined;
- const messages: any[]=[],workers: any[]=[];
+ const messages: any[]=[],workers: any[]=[],removed: string[]=[];
  let blockAbort=false;
  const globals=globalThis as any;
  globals[key]={transport:()=>({expectAttachment:()=>({}),acceptPort:async()=>true,grantManifests(){},grantResources(){},fetch:async()=>{throw fetchFailure??Error('unused fetch');},
@@ -27,14 +27,17 @@ async function hostFixture(t: TestContext, fetchFailure?: Error) {
   constructor(){workers.push(this);}postMessage(m:any){this.sent.push(m);}terminate(){this.terminated=true;}
  }});
  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{storage:{estimate:async()=>({quota:1e9,usage:0}),
-  getDirectory:async()=>({getDirectoryHandle:async()=>({removeEntry:async()=>{}})})}}});
+  getDirectory:async()=>({getDirectoryHandle:async()=>({
+   removeEntry:async(name:string)=>{removed.push(name);},
+   entries:async function*(){for(const name of opfsEntries)yield [name,{}];},
+  })})}}});
  t.after(()=>{hooks.deregister();delete globals[key];for(const [name,descriptor] of saved){if(descriptor)Object.defineProperty(globalThis,name,descriptor);else Reflect.deleteProperty(globalThis,name);}});
  await import(`../src/downloads/offscreen.ts?lifecycle=${instance++}`);
  const flush=async()=>{for(let n=0;n<40;n++)await Promise.resolve();};
  const call=(m:any)=>new Promise<any>(resolve=>listener({target:'download-host',...m},{id:'test',url:'chrome-extension://test/background.js'},resolve));
  const job={id:'job',tempFile:'job.mp4',selection:{},attachment:{jobId:'job',capability:'a'.repeat(48)}};
  async function start(){assert.equal((await call({action:'prepare',job})).ok,true);connected({disconnect(){}});await flush();await call({action:'run',jobId:'job'});await flush();assert.equal(workers.length,1);return workers[0];}
- return {start,call,flush,messages,job,holdTransport:()=>{blockAbort=true;},settleTransport:()=>{releaseAbort?.();}};
+ return {start,call,flush,messages,removed,job,holdTransport:()=>{blockAbort=true;},settleTransport:()=>{releaseAbort?.();}};
 }
 
 test('a cancel deadline terminates a still-heartbeating worker while waiting for physical transport settlement',async t=>{
@@ -110,4 +113,11 @@ test('offscreen retains fatal transport validation instead of relabeling it as a
  worker.onmessage({data:{type:'failed',error:'download-range-mismatch'}});await f.flush();
  assert.equal((await f.call({action:'status'})).value[0].error,'download-range-mismatch');
  await f.call({action:'release',job:f.job});
+});
+
+test('offscreen sweep removes orphaned non-MP4 temp files while preserving retained and unrelated entries',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1000});
+ const f=await hostFixture(t,undefined,['orphan-1.mp4','orphan-2.webm','orphan-3.mp3','orphan-4.m4a','keep-me.webm','notes.txt']);
+ assert.equal((await f.call({action:'sweep',retained:['keep-me.webm']})).ok,true);
+ assert.deepEqual(f.removed,['orphan-1.mp4','orphan-2.webm','orphan-3.mp3','orphan-4.m4a']);
 });
