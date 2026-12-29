@@ -12,11 +12,9 @@
 
 [Quick start](#quick-start) · [What you can save](#what-you-can-save) · [How it works](#how-it-works) · [Development](#development) · [License & credits](#license-and-credits)
 
-<br>
-
-<img src="docs/images/omnigrab-demo.png" width="360" alt="OmniGrab popup showing a detected demo video with 1080p selected, Download, Source details, Rename, and Diagnostics">
-
 </div>
+
+https://github.com/user-attachments/assets/fab0efa8-803d-48df-b954-50c50f24974e
 
 ## Overview
 

@@ -1,8 +1,8 @@
 # Proposed detection architecture
 
-Status: **detection milestone implemented and verified on `feat/detection-engine`**. Date: 2026-10-15 (America/Toronto). The goal's Phase 3 authorized this work; later browser verification and reassessment results are summarized in [ENGINE_REASSESSMENT.md](ENGINE_REASSESSMENT.md) (earlier milestone logs are archived outside the repository).
+Status: **detection milestone implemented and verified on `feat/detection-engine`**. Date: 2026-10-15 (America/Toronto). The goal's Phase 3 authorized this work (earlier milestone logs and comparative reassessment records are archived outside the repository).
 
-The goal is an original Chrome MV3 TypeScript detection engine with reliable cross-website discovery and a minimal debugging UI. Prior static and runtime research (archived outside the repository; summarized in [ENGINE_REASSESSMENT.md](ENGINE_REASSESSMENT.md)) informs the design; additional techniques below are proposals rather than claims about Video DownloadHelper. Runtime comparison is required before claiming parity.
+The goal is an original Chrome MV3 TypeScript detection engine with reliable cross-website discovery and a minimal debugging UI. Prior static and runtime research (archived outside the repository) informs the design; additional techniques below are proposals rather than claims about Video DownloadHelper. Runtime comparison is required before claiming parity.
 
 ## Scope and alternatives
 
@@ -135,7 +135,7 @@ The popup shows the active tab/document and revision, then rows with URL, type, 
 
 ## Verification and implementation boundary
 
-Follow the detection test matrix (archived outside the repository; current verification suites live under `tests/` and `scripts/browser-comparison.mjs`). Pure fixture tests cover classification/parsing/reducer identity; browser tests cover real Chrome permissions, frames, dynamic DOM, persisted state and popup snapshots. Comparative runs use the same authorized page version, playback actions, timing and cold/warm state for both extensions. Preserve original/new results independently before calculating differences.
+Follow the detection test matrix (archived outside the repository; current verification suites live under `tests/`). Pure fixture tests cover classification/parsing/reducer identity; browser tests cover real Chrome permissions, frames, dynamic DOM, persisted state and popup snapshots. Comparative runs use the same authorized page version, playback actions, timing and cold/warm state for both extensions. Preserve original/new results independently before calculating differences.
 
 Implementation followed the required research pass under the goal's Phase 3 authorization. Production code contains original code and bundled licensed dependencies. Raw REA evidence files and captures are excluded from the repository (gitignored under `docs/rea-evidence/`) and excluded by the build allowlist. Successful fixtures do not establish cross-website parity.
 
@@ -149,4 +149,4 @@ Worker manifest retrieval is attempted first. Failed HTTP/parsing can use `backg
 
 The snapshot keeps compact source/provenance aggregates rather than a raw observation history. Counts are bounded and quota/save failures are surfaced. There is no 30-minute idle timer or settings layer yet. Prior DOM sources remain previously observed evidence until navigation; element removal does not send a tombstone, and there is no guarantee of immediate removal tracking for detached frame elements. SPA route updates preserve same-document evidence. Live-window rollover and recovery of unclassifiable responses that precede a manifest relationship remain unverified. These limits differ from the broader design targets above and are not claimed as completed matrix coverage.
 
-There are no site adapters or generic MAIN-world/MSE interception. Related-frame declaration is present; only tested frame scenarios establish runtime coverage. Blob rows remain contextual, separate from detected remote sources. XML validation uses `fast-xml-parser`; all dependency code is bundled locally. Earlier milestone ledgers and comparison logs are archived outside the repository; see [ENGINE_REASSESSMENT.md](ENGINE_REASSESSMENT.md) for the consolidated browser comparison and reassessment outcomes.
+There are no site adapters or generic MAIN-world/MSE interception. Related-frame declaration is present; only tested frame scenarios establish runtime coverage. Blob rows remain contextual, separate from detected remote sources. XML validation uses `fast-xml-parser`; all dependency code is bundled locally. Earlier milestone ledgers and browser comparison logs are archived outside the repository.

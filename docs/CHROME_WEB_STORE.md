@@ -113,7 +113,7 @@ Prepare and upload the following assets from `docs/store/`:
 
 | Asset | File Path | Required Dimensions | Notes |
 | --- | --- | --- | --- |
-| **Store Icon** | `docs/store/icon-128.png` | `128 × 128` PNG | Matches `extension/icons/omnigrab-128.png` |
+| **Store Icon** | `extension/icons/omnigrab-128.png` | `128 × 128` PNG | Official extension 128×128 icon |
 | **Screenshots** | `docs/store/screenshot-*.png` | `1280 × 800` PNG | Upload 1–5 clean screenshots showing popup discovery, quality selection, and download progress |
 | **Small Promo Tile** | `docs/store/promo-small-440x280.png` | `440 × 280` PNG | Used for store listings and search results |
 | **Marquee Promo Tile** | `docs/store/promo-marquee-1400x560.png` | `1400 × 560` PNG | Optional; used if featured on the store homepage |
