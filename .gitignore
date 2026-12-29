@@ -4,6 +4,7 @@ release/
 .cache/
 .superpowers/
 .impeccable/
+.hyperframes-demo/
 test-results/
 docs/rea-evidence/
 rea-video-capture.json
